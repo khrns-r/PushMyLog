@@ -21,15 +21,17 @@
 </section>
 <section n:if="!$s['deleting']" class="panel">
   <h2>{$s['name']}{if !$s['active']} <small>(paused)</small>{/if}</h2>
+  <p n:if="$s['builtin']">Built in: what the guard noticed on these web pages. It needs no API key.</p>
   <p>{$s['today']|num} of {$s['daily_quota']|num} logs today, {round($s['today_bytes'] / 1048576, 1)} MB received.
     {if $s['last_at']}Last log {$s['last_at'] * 1000|when: 'd M H:i'}.{else}Nothing received yet.{/if}</p>
   <form method="post" action="/sources/{$s['id']}" class="bar">
     {include '../partials/csrf.latte'}
-    {include '../partials/select.latte', label: 'Log type', name: 'type', selected: $s['type'], options: \PushMyLog\SourceType::options($s['type'])}
+    {if !$s['builtin']}{include '../partials/select.latte', label: 'Log type', name: 'type', selected: $s['type'], options: \PushMyLog\SourceType::options($s['type'])}{/if}
     {include '../partials/field.latte', label: 'Logs per day', name: 'quota', type: 'number', value: $s['daily_quota'], min: 1}
     <label class="check"><input type="checkbox" name="active" value="1" checked={$s['active']}> Accept logs</label>
     <button class="small">Save</button>
   </form>
+  {if !$s['builtin']}
   <ul class="keys">
     <li n:foreach="$s['keys'] as $k">
       <form method="post" action="/keys/{$k['id']}/revoke" class="bar">{include '../partials/csrf.latte'}
@@ -46,6 +48,7 @@
       <button class="small danger">Delete source</button>
     </form>
   </details>
+  {/if}
 </section>
 {/foreach}
 

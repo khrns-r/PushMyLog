@@ -11,7 +11,8 @@ use Throwable;
  * Small in-app "fail2ban", made from guard.php v2. Settings are under 'guard' in config.php.
  *
  * It scores visitors for scanner paths, attack strings, request floods and failed logins, and bans at ban_score.
- * With enforce off it only writes storage/guard/guard.log. Ingest requests do not pass through it.
+ * With enforce off it only logs. Events go to storage/guard/guard.log and to the built-in "pushmylog guard" source.
+ * Ingest requests do not pass through it.
  * CrowdSec sync is optional and off: set 'crowdsec' => true and run "php bin/guard.php sync" from cron every minute.
  */
 final class Guard
@@ -61,9 +62,12 @@ final class Guard
     private static string $ip = '';
     private static string $key = '';
     private static bool $allowed = false;
+    private static ?\Closure $sink = null;
 
-    public static function run(array $config): void
+    /** @param ?\Closure $sink also receives each logged event, as an array. It must not throw. */
+    public static function run(array $config, ?\Closure $sink = null): void
     {
+        self::$sink = $sink;
         self::$c = array_merge(self::DEFAULTS, $config);
         if (!self::$c['enabled']) return;
         try {
@@ -520,12 +524,14 @@ final class Guard
 
     private static function log(string $type, int $points, int $score, string $detail): void
     {
-        $line = json_encode([
+        $event = [
             'time' => date('c'), 'ip' => self::$ip, 'type' => $type, 'points' => $points, 'score' => $score,
             'enforce' => self::$c['enforce'], 'detail' => substr($detail, 0, 200),
             'method' => $_SERVER['REQUEST_METHOD'] ?? '',
             'path' => substr((string)strtok((string)($_SERVER['REQUEST_URI'] ?? ''), '?'), 0, 200),
-        ], JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
+        ];
+        if (self::$sink) (self::$sink)($event);
+        $line = json_encode($event, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
         $file = self::$c['data_dir'] . '/guard.log';
         if (@filesize($file) > 10485760) @rename($file, $file . '.1');
         file_put_contents($file, $line . "\n", FILE_APPEND | LOCK_EX);

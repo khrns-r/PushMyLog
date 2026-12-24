@@ -7,6 +7,14 @@ PushMyLog uses [ZeroVer](https://0ver.org): `0.MINOR.PATCH`, and the major versi
 
 The number lives in `app/Version.php`.
 
+## 0.6.0 - 2026-12-24
+
+### Added
+- The guard logs to a built-in source, "pushmylog guard", so its bans, scanner hits and failed logins can be searched and charted. It takes up to 20,000 logs a day, which you can change on the Sources page. `storage/guard/guard.log` is still written.
+
+### Changed
+- **Upgrade:** the source is added by itself with the next log or page view after the new files are in place. Blocking stays as set in `config.php`.
+
 ## 0.5.0 - 2026-12-24
 
 ### Added

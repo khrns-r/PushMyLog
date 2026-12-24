@@ -115,7 +115,11 @@ Put text containing a colon in quotes: `"localhost:8080"`.
 
 The guard watches the web pages, not ingest. It gives points for scanner paths such as `/wp-login.php`, attack strings in URLs, more than 120 page requests a minute, and failed logins. At 100 points it bans the address for an hour, and longer each time.
 
-**It starts in log-only mode.** After a few days, look at `storage/guard/guard.log`. If nobody real is in it, add your own address to `allow_ips` and set `enforce` to `true` in `config.php`. Locked yourself out? Delete `storage/guard/guard2.sqlite` with the file manager.
+**It starts in log-only mode.** After a few days, look at the "pushmylog guard" source on the Logs page. If nobody real is in it, add your own address to `allow_ips` and set `enforce` to `true` in `config.php`. Locked yourself out? Delete `storage/guard/guard2.sqlite` with the file manager.
+
+**The guard logs to a built-in source,** "pushmylog guard", which every install has. `event:BAN` lists bans, `event:trap | top 10 client_ip` the scanners, and `enforce:true` what was logged while blocking was on. It needs no API key and cannot be deleted. Untick "Accept logs" to pause it. The same events are in `storage/guard/guard.log`, also when the database is down. Requests from an address that is already banned are not logged.
+
+**Behind Cloudflare,** set `behind_cf` to `true`. The guard then takes the visitor address from Cloudflare's header, but only on connections that come from Cloudflare.
 
 It needs the `pdo_sqlite` extension. Without it the site works and the Sources page says the guard is not running.
 

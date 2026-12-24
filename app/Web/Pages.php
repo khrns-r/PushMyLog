@@ -121,7 +121,8 @@ final class Pages
 
     public function updateSource(string $id): void
     {
-        $this->sources->update((int) $id, $this->type(true), $this->quota(), $this->post('active') === '1');
+        $type = $this->sources->isBuiltIn((int) $id) ? SourceType::GUARD : $this->type(true);
+        $this->sources->update((int) $id, $type, $this->quota(), $this->post('active') === '1');
         $this->app->redirect('/sources');
     }
 
@@ -132,6 +133,7 @@ final class Pages
         if (!$source) {
             throw new HttpError(404, 'That source no longer exists.');
         }
+        $this->refuseBuiltIn((int) $id);
         if (!$source['deleting'] && trim($this->post('confirm')) !== $source['name']) {
             throw new HttpError(422, 'The name does not match, so nothing was deleted.');
         }
@@ -142,7 +144,15 @@ final class Pages
 
     public function addKey(string $id): void
     {
+        $this->refuseBuiltIn((int) $id);
         $this->sources($this->sources->addKey((int) $id), (int) $id);
+    }
+
+    private function refuseBuiltIn(int $id): void
+    {
+        if ($this->sources->isBuiltIn($id)) {
+            throw new HttpError(422, 'This source belongs to the guard. Untick "Accept logs" to pause it.');
+        }
     }
 
     public function revokeKey(string $id): void

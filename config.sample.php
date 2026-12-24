@@ -39,7 +39,7 @@ return [
     // Blocks scanners and password guessing on the web pages. Ingest is not affected.
     'guard' => [
         'enabled'   => true,
-        'enforce'   => false,       // false = only write storage/guard/guard.log. Check it, then set true.
+        'enforce'   => false,       // false = only log, see the "pushmylog guard" source. Check it, then set true.
         'allow_ips' => [],          // your own IPs or CIDRs, never blocked, e.g. ['203.0.113.10']
         'behind_cf' => false,       // true if the site is proxied by Cloudflare
 

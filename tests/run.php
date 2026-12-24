@@ -270,6 +270,37 @@ same('allowed address inside the /64', true, $overlaps('2001:4860:abcd:1::/64', 
 same('another /64', false, $overlaps('2001:4860:abcd:2::/64', ['2001:4860:abcd:1::2']));
 same('allowed IPv4 range', true, $overlaps('8.8.8.8', ['8.8.8.0/24'])); same('other IPv4', false, $overlaps('8.8.9.8', ['8.8.8.0/24']));
 
+// ---- guard: logs to its own source
+$gid = (int) $db->value("SELECT id FROM clients WHERE type = 'guard'"); $guardLog = new PushMyLog\Store\GuardLog($db, $config);
+same('built in once, also after two installs', 1, (int) $db->value("SELECT COUNT(*) FROM clients WHERE type = 'guard'"));
+same('listed last', ['pushmylog guard', true], (fn($s) => [$s['name'], $s['builtin']])(array_slice($sources->all(), -1)[0]));
+same('nobody can choose its type', false, isset(PushMyLog\SourceType::options()['guard']));
+$gdir = sys_get_temp_dir() . '/pml-guard-' . getmypid(); $seen = []; $was = $_SERVER;
+$visit = function (array $server, array $guard = []) use (&$seen, $gdir, $was) {
+    $_SERVER = $server + ['REMOTE_ADDR' => '198.51.100.7', 'REQUEST_METHOD' => 'GET', 'REQUEST_URI' => '/'] + $was; $seen = [];
+    PushMyLog\Guard::run($guard + ['data_dir' => $gdir, 'skip_params' => ['q']], function (array $e) use (&$seen) { $seen[] = $e; });
+    return array_column($seen, 'ip', 'type');
+};
+same('a normal visit logs nothing', [], $visit([]));
+same('a scanner is logged and banned', ['trap' => '198.51.100.7', 'BAN' => '198.51.100.7'], $visit(['REQUEST_URI' => "/wp-login.php?x=\xff"]));
+same('stored', 2, $guardLog->store($seen)); same('the same again is not a duplicate', 2, $guardLog->store($seen));
+same('found by field', 2, count($find('event:trap client_ip:198.51.100.7 path:"/wp-login.php" level:notice', $gid)));
+same('bans are warnings', ['BAN 198.51.100.7 GET /wp-login.php trap 3600s'], array_values(array_unique($find('event:BAN level:warning app:guard', $gid))));
+same('other sources do not see it', [], $find('event:BAN'));
+$cf = ['REQUEST_URI' => '/.env', 'HTTP_CF_CONNECTING_IP' => '203.0.113.9'];
+same('behind Cloudflare: the visitor', '203.0.113.9', $visit(['REMOTE_ADDR' => '172.64.0.1'] + $cf, ['behind_cf' => true])['BAN']);
+same('the header alone is not trusted', '198.51.100.8', $visit(['REMOTE_ADDR' => '198.51.100.8'] + $cf, ['behind_cf' => true])['BAN']);
+same('Cloudflare itself is never banned', true, isset($visit(['REMOTE_ADDR' => '172.64.0.2'] + $cf)['BAN_SKIPPED']));
+same('allowed address', [], $visit($cf, ['allow_ips' => ['198.51.100.0/24']]));
+$visit(['REQUEST_URI' => '/.git/config', 'REMOTE_ADDR' => '198.51.100.9']);
+$sources->update($gid, 'guard', 20000, false); same('paused', 0, $guardLog->store($seen));
+$sources->update($gid, 'guard', 4, true); same('over its daily limit', 0, $guardLog->store($seen));
+$sources->update($gid, 'guard', 20000, true); same('works again', 2, $guardLog->store($seen));
+$db->run("UPDATE clients SET type = 'other' WHERE id = ?", [$gid]); $schema->install();
+same('name already taken', 'pushmylog guard 2', $db->value("SELECT name FROM clients WHERE type = 'guard'"));
+$db->run("DELETE FROM clients WHERE type = 'guard'"); $db->run("UPDATE clients SET type = 'guard' WHERE id = ?", [$gid]);
+PushMyLog\Guard::run(['enabled' => false]); $_SERVER = $was; array_map('unlink', glob("$gdir/*")); rmdir($gdir);
+
 // ---- retention limit and old config files
 foreach ([14 => 7, 7 => 7, 3 => 3, 0 => 1] as $in => $out) same("retention $in", $out, PushMyLog\Config::normalize(['retention_days' => $in])['retention_days']);
 same('old config file', [7, ['q']], (fn($c) => [$c['retention_days'], $c['guard']['skip_params']])(PushMyLog\Config::normalize(['retention_days' => 14, 'rollup_days' => 365])));

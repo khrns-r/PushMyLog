@@ -13,6 +13,9 @@ final class SourceType
     ];
     /** Sources made before 0.3.0 keep this until someone picks a type. */
     public const AUTO = 'auto';
+    /** The built-in source that the guard writes to. Nobody can choose this type. */
+    public const GUARD = 'guard';
+    public const GUARD_NAME = 'pushmylog guard';
 
     /** @return array<string,string> choices for the form */
     public static function options(string $current = ''): array

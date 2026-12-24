@@ -1,11 +1,13 @@
 <?php
 namespace PushMyLog\Store;
 
+use PushMyLog\SourceType;
+
 /** Creates tables and keeps the daily partitions rolling. Safe to run repeatedly. */
 final class Schema
 {
     /** Raise this when install() has something new to change in an existing database. */
-    private const VERSION = '4';
+    private const VERSION = '5';
     private const DAY = 86400;
     private const AHEAD = 3;
     private const CAP_EVERY = 300; // seconds between two looks at the size
@@ -31,9 +33,23 @@ final class Schema
                 // No partition support on this host: rotate() falls back to batched deletes.
             }
         }
+        $this->addGuardSource();
         $this->compress();
         $this->rotate();
         $this->db->meta('schema', self::VERSION);
+    }
+
+    private function addGuardSource(): void
+    {
+        if ($this->db->value('SELECT 1 FROM clients WHERE type = ?', [SourceType::GUARD])) {
+            return;
+        }
+        $name = SourceType::GUARD_NAME;
+        for ($i = 2; $this->db->value('SELECT 1 FROM clients WHERE name = ?', [$name]); $i++) {
+            $name = SourceType::GUARD_NAME . " $i"; // someone already gave this name to a source of their own
+        }
+        // The limit keeps a flood of attacks from filling the database.
+        $this->db->run('INSERT IGNORE INTO clients (name, type, daily_quota) VALUES (?, ?, 20000)', [$name, SourceType::GUARD]);
     }
 
     /** Logs shrink to about a third. Storing them takes about twice the CPU time. */

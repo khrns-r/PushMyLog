@@ -1,6 +1,8 @@
 <?php
 namespace PushMyLog\Store;
 
+use PushMyLog\SourceType;
+
 /** A source is one kind of log with its own keys. The table is still called "clients", its name before 0.3.0. */
 final class Sources
 {
@@ -16,7 +18,7 @@ final class Sources
     {
     }
 
-    /** Includes sources whose deletion is still running; those have deleting = true. */
+    /** The guard's own source comes last. Includes sources whose deletion is still running; those have deleting = true. */
     public function all(): array
     {
         $keys = [];
@@ -25,8 +27,9 @@ final class Sources
         }
         $rows = $this->db->all('SELECT c.*, COALESCE(u.n, 0) today, COALESCE(u.bytes, 0) today_bytes,
               (SELECT MAX(last_at) FROM usage_daily x WHERE x.client_id = c.id) last_at
-            FROM clients c LEFT JOIN usage_daily u ON u.client_id = c.id AND u.day = ? ORDER BY c.name', [gmdate('Y-m-d')]);
-        return array_map(fn($c) => ['active' => (int) $c['active'] === self::ACTIVE, 'deleting' => (int) $c['active'] === self::DELETING]
+            FROM clients c LEFT JOIN usage_daily u ON u.client_id = c.id AND u.day = ? ORDER BY c.type = ?, c.name', [gmdate('Y-m-d'), SourceType::GUARD]);
+        return array_map(fn($c) => ['active' => (int) $c['active'] === self::ACTIVE, 'deleting' => (int) $c['active'] === self::DELETING,
+                'builtin' => $c['type'] === SourceType::GUARD]
             + $c + ['keys' => $keys[$c['id']] ?? []], $rows);
     }
 
@@ -37,6 +40,12 @@ final class Sources
             FROM api_keys k JOIN clients c ON c.id = k.client_id
             LEFT JOIN usage_daily u ON u.client_id = c.id AND u.day = ?
             WHERE k.key_hash = ? AND c.active = 1', [gmdate('Y-m-d'), hash('sha256', $key, true)])[0] ?? null;
+    }
+
+    /** The guard's own source has no keys and a fixed type, and cannot be deleted. */
+    public function isBuiltIn(int $id): bool
+    {
+        return $this->db->value('SELECT 1 FROM clients WHERE id = ? AND type = ?', [$id, SourceType::GUARD]) !== null;
     }
 
     public function create(string $name, string $type, int $quota): int

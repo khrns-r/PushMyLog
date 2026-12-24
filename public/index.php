@@ -5,6 +5,7 @@ use PushMyLog\HttpError;
 use PushMyLog\Ingest\IngestController;
 use PushMyLog\Store\Sources;
 use PushMyLog\Store\Db;
+use PushMyLog\Store\GuardLog;
 use PushMyLog\Store\Schema;
 use PushMyLog\Web\Auth;
 use PushMyLog\Web\Pages;
@@ -16,21 +17,30 @@ flight\net\Request::$allowMethodOverride = false;
 
 // Shippers prove themselves with a key, and a blocked batch would be a lost batch, so the guard skips them.
 $machine = preg_match('~^/(ingest|health)(/|\?|$)~i', $_SERVER['REQUEST_URI'] ?? '') === 1;
-if (!$machine) {
-    Guard::run($config['guard']);
-}
 
-// Upgrade, daily cleanup and size limit, after the visitor has the answer.
-$cleanup = fn() => register_shutdown_function(function () use ($db, $config) {
+// Runs $work after the visitor has the answer, also when the guard refused the request.
+$after = fn(string $name, callable $work) => register_shutdown_function(function () use ($name, $work) {
     try {
         session_status() === PHP_SESSION_ACTIVE && session_write_close();
         function_exists('fastcgi_finish_request') ? fastcgi_finish_request()
             : (function_exists('litespeed_finish_request') && litespeed_finish_request());
-        (new Schema($db, $config))->maintain();
+        $work();
     } catch (Throwable $e) {
-        error_log('PushMyLog cleanup: ' . $e->getMessage());
+        error_log("PushMyLog $name: " . $e->getMessage());
     }
 });
+if (!$machine) {
+    $events = [];
+    Guard::run($config['guard'], function (array $event) use (&$events, $after, $db, $config) {
+        if (!$events) {
+            $after('guard log', function () use (&$events, $db, $config) { (new GuardLog($db, $config))->store($events); });
+        }
+        $events[] = $event;
+    });
+}
+
+// Upgrade, daily cleanup and size limit.
+$cleanup = fn() => $after('cleanup', fn() => (new Schema($db, $config))->maintain());
 
 $app = new Engine();
 $app->set('flight.base_url', '/');
