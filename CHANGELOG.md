@@ -7,6 +7,19 @@ PushMyLog uses [ZeroVer](https://0ver.org): `0.MINOR.PATCH`, and the major versi
 
 The number lives in `app/Version.php`.
 
+## 0.4.0 - 2026-12-24
+
+### Added
+- Two-step login. Every login needs a code from an authenticator app, and first-time setup links the app and gives you 10 recovery codes.
+- Account page: link another app and get new recovery codes.
+- `php bin/install.php USERNAME --reset-mfa` for a lost phone without recovery codes.
+
+### Changed
+- **Upgrade:** everybody is logged out once. After the password you are asked to link an authenticator app, so have one ready.
+- With an empty database, the login page now leads to `/setup`.
+
+The database upgrades itself at the first login or when the next log arrives.
+
 ## 0.3.0 - 2026-12-24
 
 ### Added

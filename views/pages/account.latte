@@ -1,0 +1,12 @@
+{layout '../partials/layout.latte'}
+{block title}Account{/block}
+{block content}
+<p n:if="$error" class="alert" role="alert">{$error}</p>
+<form method="post" action="/account/mfa" class="panel">
+  <h2>Two-step login</h2>
+  <p>You have {$left} unused recovery {$left === 1 ? 'code' : 'codes'}. To change phones or get new codes, link an app again. The current app and codes work until you confirm the new one.</p>
+  {include '../partials/csrf.latte'}
+  {include '../partials/field.latte', label: 'Your password', name: 'password', type: 'password', autocomplete: 'current-password'}
+  <button>Link an app again</button>
+</form>
+{/block}

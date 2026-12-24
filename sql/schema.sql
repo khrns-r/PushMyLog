@@ -6,7 +6,15 @@ CREATE TABLE IF NOT EXISTS meta (
 CREATE TABLE IF NOT EXISTS users (
   id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
   name VARCHAR(64) NOT NULL UNIQUE,
-  pass_hash VARCHAR(255) NOT NULL
+  pass_hash VARCHAR(255) NOT NULL,
+  totp_secret VARCHAR(64) NULL COMMENT 'base32; NULL until an authenticator app is confirmed',
+  totp_step BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'last used time step, so a code works once'
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS recovery_codes (
+  user_id INT UNSIGNED NOT NULL,
+  code_hash BINARY(32) NOT NULL,
+  PRIMARY KEY (user_id, code_hash)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS login_failures (

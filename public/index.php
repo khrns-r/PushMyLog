@@ -79,7 +79,7 @@ $pages = function () use ($app, $db, $config, $auth, $cleanup): Pages {
     }
     $auth->start();
     $path = parse_url($app->request()->url, PHP_URL_PATH);
-    if (!in_array($path, ['/login', '/setup'], true) && $auth->user() === null) {
+    if (!in_array($path, ['/login', '/setup', '/mfa'], true) && $auth->user() === null) {
         if ($app->request()->getHeader('HX-Request')) {
             header('HX-Redirect: /login'); // a partial cannot show the login page
         }
@@ -93,7 +93,7 @@ $pages = function () use ($app, $db, $config, $auth, $cleanup): Pages {
     if ($app->request()->method === 'POST') {
         $auth->checkCsrf($_POST['csrf'] ?? null);
     }
-    $view = new View(['user' => $auth->user(), 'csrf' => $auth->csrf(), 'path' => $path, 'tz' => $config['timezone']], $config['timezone']);
+    $view = new View(['user' => $auth->user(), 'csrf' => $auth->csrf(), 'path' => $path, 'tz' => $config['timezone'], 'version' => PushMyLog\VERSION], $config['timezone']);
     return new Pages($app, $db, $config, $auth, $view, new Sources($db));
 };
 foreach ([
@@ -102,6 +102,7 @@ foreach ([
     'POST /sources/@id:[0-9]+/delete' => 'deleteSource',
     'POST /sources/@id:[0-9]+/keys' => 'addKey', 'POST /keys/@id:[0-9]+/revoke' => 'revokeKey',
     'GET /login' => 'loginForm', 'POST /login' => 'login', 'POST /logout' => 'logout',
+    'GET /mfa' => 'mfaForm', 'POST /mfa' => 'mfa', 'GET /account' => 'account', 'POST /account/mfa' => 'relinkMfa',
     'GET /setup' => 'setupForm', 'POST /setup' => 'setup',
 ] as $route => $method) {
     $app->route($route, fn(...$args) => $pages()->$method(...$args));

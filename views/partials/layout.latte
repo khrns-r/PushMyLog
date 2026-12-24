@@ -8,17 +8,17 @@
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="/vendor/open-props-1.7.23.css">
   <link rel="stylesheet" href="/vendor/uplot-1.6.32.css">
-  <link rel="stylesheet" href="/app.css">
+  <link rel="stylesheet" href="/app.css?v={$version}">
   <script defer src="/vendor/htmx-2.0.11.min.js"></script>
   <script defer src="/vendor/uplot-1.6.32.min.js"></script>
-  <script defer src="/app.js"></script>
+  <script defer src="/app.js?v={$version}"></script>
   <script defer src="/vendor/alpine-csp-3.17.6.min.js"></script>
 </head>
 <body data-tz="{$tz}">
   <header n:if="$user">
     <strong>PushMyLog</strong>
     <nav>
-      {foreach ['/' => 'Logs', '/metrics' => 'Metrics', '/sources' => 'Sources'] as $href => $label}
+      {foreach ['/' => 'Logs', '/metrics' => 'Metrics', '/sources' => 'Sources', '/account' => 'Account'] as $href => $label}
         <a href="{$href}" aria-current="{$path === $href ? 'page' : 'false'}">{$label}</a>
       {/foreach}
     </nav>

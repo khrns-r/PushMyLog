@@ -12,8 +12,6 @@ use PushMyLog\Store\LogReader;
 use PushMyLog\Store\Schema;
 use PushMyLog\SourceType;
 
-use const PushMyLog\VERSION;
-
 final class Pages
 {
     public function __construct(
@@ -100,7 +98,7 @@ final class Pages
         $this->show('pages/sources', [
             'list' => $this->sources->all(), 'newKey' => $newKey, 'newKeyFor' => $newKeyFor,
             'url' => rtrim($this->config['url'], '/'), 'retention' => $this->config['retention_days'],
-            'version' => VERSION, 'types' => SourceType::options(), 'guard' => Guard::summary(),
+            'types' => SourceType::options(), 'guard' => Guard::summary(),
             'warnings' => (new Schema($this->db, $this->config))->warnings(),
         ]);
     }
@@ -153,19 +151,71 @@ final class Pages
 
     public function loginForm(?string $error = null): void
     {
+        if ($this->needsSetup()) {
+            $this->app->redirect('/setup');
+            return;
+        }
         $this->show('pages/login', ['error' => $error]);
     }
 
     public function login(): void
     {
+        if ($this->needsSetup()) {
+            $this->app->redirect('/setup');
+            return;
+        }
+        (new Schema($this->db, $this->config))->upgradeIfNeeded();
         if ($this->auth->login($this->post('name'), $this->post('password'), $_SERVER['REMOTE_ADDR'] ?? '')) {
-            Guard::reset();
-            $this->app->redirect('/');
+            $this->app->redirect('/mfa');
             return;
         }
         Guard::event('login_fail', 20);
         $this->app->response()->status(401);
         $this->loginForm('Wrong user name or password.');
+    }
+
+    /** Step two of the login: asks for a code, or links an authenticator app first. */
+    public function mfaForm(?string $error = null): void
+    {
+        $name = $this->auth->pending();
+        if ($name === null) {
+            $this->app->redirect($this->auth->user() === null ? '/login' : '/');
+            return;
+        }
+        $secret = $this->auth->newSecret();
+        $this->show('pages/mfa', [
+            'error' => $error, 'secret' => $secret,
+            'uri' => $secret === null ? null : Totp::uri($secret, $name, (string) parse_url($this->config['url'], PHP_URL_HOST)),
+        ]);
+    }
+
+    public function mfa(): void
+    {
+        $codes = $this->auth->secondStep($this->post('code'), $_SERVER['REMOTE_ADDR'] ?? '');
+        if ($codes === null) {
+            Guard::event('login_fail', 20);
+            $this->app->response()->status(401);
+            $this->mfaForm('Wrong code, or it was already used. Wait for the next one. If it keeps failing, check the time on your phone.');
+            return;
+        }
+        Guard::reset();
+        $codes ? $this->show('pages/recovery', ['codes' => $codes]) : $this->app->redirect('/');
+    }
+
+    public function account(?string $error = null): void
+    {
+        $this->show('pages/account', ['error' => $error, 'left' => $this->auth->recoveryCodesLeft()]);
+    }
+
+    public function relinkMfa(): void
+    {
+        if ($this->auth->relink($this->post('password'), $_SERVER['REMOTE_ADDR'] ?? '')) {
+            $this->app->redirect('/mfa');
+            return;
+        }
+        Guard::event('login_fail', 20);
+        $this->app->response()->status(401);
+        $this->account('Wrong password.');
     }
 
     public function logout(): void
@@ -192,21 +242,26 @@ final class Pages
         }
         (new Schema($this->db, $this->config))->install();
         Auth::setPassword($this->db, $this->post('name'), $this->post('password'));
-        $this->app->redirect('/login');
+        $this->auth->begin($this->post('name'), true);
+        $this->app->redirect('/mfa');
     }
 
     private function setupOpen(): void
     {
+        if (!$this->needsSetup()) {
+            throw new HttpError(404, 'Page not found.');
+        }
+    }
+
+    private function needsSetup(): bool
+    {
         try {
-            $done = (int) $this->db->value('SELECT COUNT(*) FROM users') > 0;
+            return (int) $this->db->value('SELECT COUNT(*) FROM users') === 0;
         } catch (\PDOException $e) {
             if ($e->getCode() !== '42S02') { // anything but "table does not exist yet"
                 throw $e;
             }
-            $done = false;
-        }
-        if ($done) {
-            throw new HttpError(404, 'Page not found.');
+            return true;
         }
     }
 

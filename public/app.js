@@ -1,6 +1,15 @@
-// Three Alpine components. Everything that needs data goes through htmx instead.
+// Four Alpine components. Everything that needs data goes through htmx instead.
 document.addEventListener('alpine:init', () => {
   Alpine.data('autoForm', () => ({ submit() { this.$root.requestSubmit(); } }));
+
+  // Drawn in the browser, so the secret is never sent to a QR code service.
+  Alpine.data('qr', () => ({
+    async init() {
+      const el = this.$el, { generate } = await import('/vendor/lean-qr-nano-2.7.4.js');
+      generate(el.dataset.text).toCanvas(el);
+      el.hidden = false;
+    },
+  }));
 
   Alpine.data('queryBox', () => ({
     live: false,

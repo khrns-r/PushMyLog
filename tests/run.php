@@ -12,12 +12,13 @@ use PushMyLog\{HttpError, Level};
 use PushMyLog\Ingest\{Decoder, IngestController, Normalizer};
 use PushMyLog\Query\{Query, QueryError};
 use PushMyLog\Store\{Sources, Db, LogReader, Schema};
+use PushMyLog\Web\{Auth, Totp};
 
 $config = PushMyLog\Config::normalize(require __DIR__ . '/../config.sample.php');
 $config['db'] = ['dsn' => getenv('DB_DSN'), 'user' => getenv('DB_USER'), 'pass' => getenv('DB_PASS')];
 $db = new Db($config['db']);
 if (!str_ends_with((string) $db->value('SELECT DATABASE()'), '_test')) exit("Refusing to run: the database name must end in _test.\n");
-foreach (['meta','users','login_failures','clients','api_keys','usage_daily','logs','rollup','samples'] as $t) $db->pdo()->exec("DROP TABLE IF EXISTS $t");
+foreach (['meta','recovery_codes','users','login_failures','clients','api_keys','usage_daily','logs','rollup','samples'] as $t) $db->pdo()->exec("DROP TABLE IF EXISTS $t");
 
 $pass = 0; $fail = 0;
 function ok(string $name, bool $cond, mixed $info = null): void {
@@ -299,11 +300,46 @@ same('name can be used again', true, $sources->create('gamma', 'auto', 1) !== $c
 same('deletes in one go', true, $sources->delete((int) $db->value("SELECT id FROM clients WHERE name = 'gamma'"), 15));
 ok('ZeroVer', (bool) preg_match('/^0\.\d+\.\d+$/', PushMyLog\VERSION)); ok('changelog has this version', str_contains(file_get_contents(__DIR__ . '/../CHANGELOG.md'), '## ' . PushMyLog\VERSION . ' - '));
 
+// ---- two-step login
+$rfc = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ'; // RFC 6238 test secret, last 6 digits of the published codes
+foreach ([59 => '287082', 1111111109 => '081804', 1234567890 => '005924', 20000000000 => '353130'] as $t => $want6) same("RFC 6238 at $t", $want6, Totp::code($rfc, intdiv($t, 30)));
+same('one step late', 1, Totp::match($rfc, '287082', 89)); same('two steps late', null, Totp::match($rfc, '287082', 120)); same('empty code', null, Totp::match($rfc, ''));
+ok('secrets', preg_match('/^[A-Z2-7]{32}$/', Totp::secret()) && Totp::secret() !== Totp::secret());
+ini_set('session.use_cookies', '0'); ini_set('session.cache_limiter', ''); session_save_path(sys_get_temp_dir()); @session_start();
+$auth = new Auth($db, false); $ip = '198.51.100.7'; $pw = 'correct horse'; Auth::setPassword($db, 'ani', $pw);
+$fresh = function () use ($db) { $_SESSION = ['csrf' => 'x']; $db->run('DELETE FROM login_failures'); };
+$codeFor = fn(string $s, int $add = 0) => Totp::code($s, intdiv(time(), 30) + $add);
+$fresh(); same('wrong password', [false, null], [$auth->login('ani', 'nope', $ip), $auth->pending()]);
+same('password alone does not log in', [true, null, 'ani'], [$auth->login('ani', $pw, $ip), $auth->user(), $auth->pending()]);
+$s1 = $auth->newSecret(); same('wrong code while linking', [null, null], [$auth->secondStep('000000x', $ip), $auth->user()]);
+same('nothing saved before the code is right', null, $db->value("SELECT totp_secret FROM users WHERE name = 'ani'"));
+$parallel = $_SESSION; $rc = $auth->secondStep($codeFor($s1), $ip);
+same('linking logs in and gives codes', ['ani', null, 10, 10], [$auth->user(), $auth->pending(), count(array_unique($rc)), $auth->recoveryCodesLeft()]);
+$_SESSION = $parallel; throws('a second window cannot replace the app', HttpError::class, fn() => $auth->secondStep($codeFor($s1), $ip), 403);
+$fresh(); $auth->login('ani', $pw, $ip); same('no secret shown once linked', null, $auth->newSecret());
+same('a code works once', null, $auth->secondStep($codeFor($s1), $ip));
+$db->run('UPDATE users SET totp_step = 0'); same('app code logs in', [[], 'ani'], [$auth->secondStep(' ' . substr_replace($codeFor($s1), ' ', 3, 0), $ip), $auth->user()]);
+$fresh(); $auth->login('ANI', $pw, $ip); same('recovery code logs in', [[], 'ani', 9], [$auth->secondStep(strtolower($rc[0]), $ip), $auth->user(), $auth->recoveryCodesLeft()]);
+$fresh(); $auth->login('ani', $pw, $ip); same('but only once', null, $auth->secondStep($rc[0], $ip));
+$_SESSION['pending']['at'] -= 901; same('step two expires', null, $auth->pending()); throws('expired', HttpError::class, fn() => $auth->secondStep($rc[1], $ip), 403);
+$fresh(); throws('no step two without step one', HttpError::class, fn() => $auth->secondStep($rc[1], $ip), 403);
+$_SESSION = ['csrf' => 'x', 'user' => 'ani']; same('sessions from before 0.4.0 are not logged in', null, $auth->user());
+$fresh(); $auth->login('ani', $pw, $ip); for ($i = 0; $i < 8; $i++) $auth->secondStep('bad', $ip);
+throws('too many wrong codes', HttpError::class, fn() => $auth->secondStep($rc[1], $ip), 429);
+$fresh(); $auth->login('ani', $pw, $ip); for ($i = 0; $i < 20; $i++) $auth->secondStep('bad', "198.51.100.$i");
+throws('also from many addresses', HttpError::class, fn() => $auth->secondStep($rc[1], '203.0.113.1'), 429);
+$fresh(); $auth->login('ani', $pw, $ip); $auth->secondStep($rc[1], $ip);
+same('relinking needs the password', [false, 'ani'], [$auth->relink('nope', $ip), $auth->user()]);
+$auth->relink($pw, $ip); $s2 = $auth->newSecret(); same('the old app stays until the new one works', $s1, $db->value("SELECT totp_secret FROM users WHERE name = 'ani'"));
+$rc2 = $auth->secondStep($codeFor($s2), $ip); same('relinked', [$s2, 10, 0], [$db->value("SELECT totp_secret FROM users WHERE name = 'ani'"), $auth->recoveryCodesLeft(), count(array_intersect($rc, $rc2))]);
+Auth::resetMfa($db, 'ani'); $fresh(); $auth->login('ani', $pw, $ip); ok('after a reset, login links a new app', $auth->newSecret() !== null && $auth->user() === null);
+session_write_close();
+
 // ---- upgrade from 0.2.0, whose table had no type
-$db->pdo()->exec('ALTER TABLE clients DROP COLUMN type'); $db->run("DELETE FROM meta WHERE k = 'schema'");
+$db->pdo()->exec('ALTER TABLE clients DROP COLUMN type'); $db->pdo()->exec('ALTER TABLE users DROP COLUMN totp_secret, DROP COLUMN totp_step'); $db->pdo()->exec('DROP TABLE recovery_codes'); $db->run("DELETE FROM meta WHERE k = 'schema'");
 throws('ingest asks for a retry while upgrading', HttpError::class, fn() => $push($ka, '{"message":"up"}'), 503);
 same('then works', 1, $push($ka, '{"message":"up"}')['stored']);
-same('old sources keep detecting', 'auto', $sources->byKey($ka)['type']);
+same('login columns are back', [null], $db->all('SELECT totp_secret FROM users')[0] ? [$db->value('SELECT totp_secret FROM users')] : []); same('old sources keep detecting', 'auto', $sources->byKey($ka)['type']);
 $db->meta('last_rotate', (string) ($now - 86400)); $db->meta('rotate_error', 'old problem'); $schema->rotateIfDue();
 same('a good cleanup clears the error', '', $db->meta('rotate_error'));
 $other = new Db($config['db']); $other->value("SELECT GET_LOCK(?, 0)", [substr('pml_rotate_' . md5((string) $db->value('SELECT DATABASE()')), 0, 60)]);

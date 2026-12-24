@@ -1,0 +1,24 @@
+{layout '../partials/layout.latte'}
+{block title}{$secret ? 'Link your authenticator app' : 'Enter your code'}{/block}
+{block content}
+<form method="post" action="/mfa" class="panel card">
+  <h1>{$secret ? 'Link your authenticator app' : 'Enter your code'}</h1>
+  <p n:if="$error" class="alert" role="alert">{$error}</p>
+  {include '../partials/csrf.latte'}
+  {if $secret}
+    <p>Every login needs a code from an app such as Google Authenticator, Aegis or 1Password. Scan this with the app, then type the code it shows.</p>
+    <canvas class="qr" x-data="qr" data-text="{$uri}" role="img" aria-label="QR code for your authenticator app" hidden></canvas>
+    <details class="help">
+      <summary>Cannot scan it?</summary>
+      <p>On this phone, <a href="{$uri|nocheck}">open it in your app</a>. Or type this key into the app, as a time-based code:</p>
+      <pre>{implode(' ', str_split($secret, 4))}</pre>
+    </details>
+    {include '../partials/field.latte', label: '6-digit code', name: 'code', autocomplete: 'one-time-code'}
+    <button>Confirm</button>
+  {else}
+    {include '../partials/field.latte', label: '6-digit code from your authenticator app', name: 'code', autocomplete: 'one-time-code'}
+    <button>Log in</button>
+    <p class="meta">Lost your phone? Type one of your recovery codes instead.</p>
+  {/if}
+</form>
+{/block}

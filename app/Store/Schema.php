@@ -5,7 +5,7 @@ namespace PushMyLog\Store;
 final class Schema
 {
     /** Raise this when install() has something new to change in an existing database. */
-    private const VERSION = '2';
+    private const VERSION = '3';
     private const DAY = 86400;
     private const AHEAD = 3;
 
@@ -20,10 +20,9 @@ final class Schema
                 $this->db->pdo()->exec($sql);
             }
         }
-        if (!$this->db->value("SELECT 1 FROM information_schema.COLUMNS
-                WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'clients' AND COLUMN_NAME = 'type'")) {
-            $this->db->pdo()->exec("ALTER TABLE clients ADD type VARCHAR(16) NOT NULL DEFAULT 'auto' AFTER name");
-        }
+        $this->addColumn('clients', 'type', "VARCHAR(16) NOT NULL DEFAULT 'auto' AFTER name");
+        $this->addColumn('users', 'totp_secret', 'VARCHAR(64) NULL');
+        $this->addColumn('users', 'totp_step', 'BIGINT UNSIGNED NOT NULL DEFAULT 0');
         if (!$this->partitions()) {
             try {
                 $this->db->pdo()->exec('ALTER TABLE logs PARTITION BY RANGE (ts) (PARTITION pmax VALUES LESS THAN MAXVALUE)');
@@ -33,6 +32,14 @@ final class Schema
         }
         $this->rotate();
         $this->db->meta('schema', self::VERSION);
+    }
+
+    private function addColumn(string $table, string $column, string $type): void
+    {
+        if (!$this->db->value('SELECT 1 FROM information_schema.COLUMNS
+                WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?', [$table, $column])) {
+            $this->db->pdo()->exec("ALTER TABLE $table ADD $column $type");
+        }
     }
 
     /** Brings an older database up to date after new files were uploaded. */

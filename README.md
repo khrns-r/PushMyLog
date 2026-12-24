@@ -15,7 +15,7 @@ Run `sh bin/package.sh` to build a zip for your control panel. All PHP and brows
 3. **Subdomain:** create one, such as `logs.example.com`, with the document root `pushmylog/public`. Turn on SSL.
 4. **PHP:** choose 8.2 or newer for that subdomain in *MultiPHP Manager*.
 5. **Config:** copy `config.sample.php` to `config.php`. Set the URL, database and a random `setup_key` of at least 16 characters.
-6. **Setup:** open `https://logs.example.com/setup`, enter the key and choose your login. The page turns itself off afterwards.
+6. **Setup:** open `https://logs.example.com/setup`, enter the key, choose your login, then scan the QR code with an authenticator app and save the recovery codes. The page turns itself off afterwards.
 7. **Source:** add one under *Sources*, choose its log type and copy its API key.
 
 ### DirectAdmin
@@ -131,6 +131,16 @@ Everything is kept for 7 days at most. Set `retention_days` lower to use less sp
 - Values under the `mask` keys in the config are replaced by `***`. **Secrets inside the message text are not detected**; strip those in the shipper.
 - API keys are stored as SHA-256 hashes. There is one kind of user: an admin who sees every source.
 - Reset a password: `php bin/install.php USERNAME`
+
+### Two-step login
+
+Every login needs the password and a 6-digit code from an authenticator app (TOTP). It cannot be turned off. An account without a linked app, such as one from before 0.4.0, links it at the next login.
+
+- **New phone or new recovery codes:** *Account*, *Link an app again*.
+- **Lost phone:** type a recovery code instead of the 6 digits. Each works once.
+- **Lost both:** `php bin/install.php USERNAME --reset-mfa`. Without SSH, run `UPDATE users SET totp_secret = NULL` in phpMyAdmin. The next login links a new app.
+- Codes depend on the time, so the clock of the server and the phone must be right to within 30 seconds.
+- Recovery codes are stored as hashes. The app secret has to be readable by PushMyLog, so **a copy of the database includes it**.
 
 ## Versions
 

@@ -1,0 +1,11 @@
+{layout '../partials/layout.latte'}
+{block title}Recovery codes{/block}
+{block content}
+<section class="panel card">
+  <h1>Save your recovery codes</h1>
+  <p>Your authenticator app is linked. If you lose your phone, one of these codes gets you in instead. Each works once. Any older codes have stopped working.</p>
+  <ul class="codes"><li n:foreach="$codes as $c"><code>{$c}</code></li></ul>
+  <p><strong>They are shown only now.</strong> Keep them somewhere other than your phone.</p>
+  <a href="/">I saved them, continue</a>
+</section>
+{/block}

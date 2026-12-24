@@ -56,6 +56,8 @@ dd { margin: 0; padding: 0; max-inline-size: none; overflow-wrap: anywhere; }
 .help dd { font-family: inherit; }
 .alert { border-inline-start: 4px solid var(--error); background: var(--surface-2); padding: var(--size-3); }
 .empty { padding-block: var(--size-8); display: grid; justify-items: center; gap: var(--size-2); text-align: center; }
+.qr { inline-size: 14rem; aspect-ratio: 1; justify-self: center; image-rendering: pixelated; background: #fff; padding: var(--size-3); border-radius: var(--radius-2); }
+.codes { list-style: none; padding: 0; display: grid; grid-template-columns: 1fr 1fr; gap: var(--size-2); }
 .scroll { overflow-x: auto; }
 .keys { list-style: none; padding: 0; }
 .keys .bar { align-items: center; }
