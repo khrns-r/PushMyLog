@@ -46,23 +46,16 @@ final class Schema
     /** Runs rotate() with the first request of each UTC day, so no cron job is needed. */
     public function rotateIfDue(): void
     {
-        $today = fn() => gmdate('Ymd', (int) $this->db->meta('last_rotate')) === gmdate('Ymd');
-        if ($today()) {
+        if (gmdate('Ymd', (int) $this->db->meta('last_rotate')) === gmdate('Ymd')) {
             return;
         }
         $this->db->limitQueries(0);
-        $this->once('rotate', 0, function () use ($today) {
-            if ($today()) {
-                return;
-            }
-            try {
-                $this->rotate(null, 10);
-                $this->db->meta('rotate_error', '');
-            } catch (\Throwable $e) {
-                $this->db->meta('rotate_error', mb_strcut($e->getMessage(), 0, 250));
-                throw $e;
-            }
-        });
+        try {
+            $this->rotate(null, 10, 0);
+        } catch (\Throwable $e) {
+            $this->db->meta('rotate_error', mb_strcut($e->getMessage(), 0, 250));
+            throw $e;
+        }
     }
 
     /** Lets only one request do the work. Others wait up to $wait seconds, then skip it. */
@@ -79,7 +72,18 @@ final class Schema
     }
 
     /** @return string[] what was done, for bin/rotate.php */
-    public function rotate(?int $now = null, int $seconds = 300): array
+    public function rotate(?int $now = null, int $seconds = 300, int $wait = 30): array
+    {
+        // One lock for upgrades, the daily cleanup and bin/rotate.php, because all of them change partitions.
+        $done = ['another cleanup is running'];
+        $this->once('rotate', $wait, function () use (&$done, $now, $seconds) {
+            $done = $this->rotateLocked($now, $seconds);
+            $this->db->meta('rotate_error', '');
+        });
+        return $done;
+    }
+
+    private function rotateLocked(?int $now, int $seconds): array
     {
         $now ??= time();
         $today = intdiv($now, self::DAY) * self::DAY;

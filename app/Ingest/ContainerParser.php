@@ -31,7 +31,7 @@ final class ContainerParser
         if ($field === null) {
             return $r;
         }
-        $text = rtrim($r[$field], "\r\n");
+        $text = self::plain(rtrim($r[$field], "\r\n")); // compose also colours its own prefix
         $ts = $r['ts'] ?? $r['time'] ?? $r['timestamp'] ?? $r['__REALTIME_TIMESTAMP'] ?? $r['date'] ?? null;
         unset($r[$field], $r['ts'], $r['date']);
         $out = [];
@@ -44,7 +44,8 @@ final class ContainerParser
             [, $ts, $r['stream'], $part, $text] = $m;
             $out += $part === 'P' ? ['partial' => true] : [];
         } else {
-            if (preg_match('/^([A-Za-z0-9][\w.\-]*-\d+) +\| (.*)$/s', $text, $m)) {
+            // Compose: "web-1  | text". A custom container name has no number, so then a time must follow.
+            if (preg_match('/^([A-Za-z0-9][\w.\-]*-\d+|[A-Za-z0-9][\w.\-]*(?= +\| ' . self::TIME . ' )) +\| (.*)$/s', $text, $m)) {
                 [, $r['container_name'], $text] = $m;
             }
             if (preg_match('/^(' . self::TIME . ') (.*)$/s', $text, $m)) {
@@ -75,12 +76,18 @@ final class ContainerParser
         // Journald marks all of stderr as "error". The text itself is a better guide to the level.
         $r = array_filter(array_diff_key($r, array_flip(self::NOISE)), fn($k) => !str_starts_with((string) $k, '_'), ARRAY_FILTER_USE_KEY);
 
-        $text = preg_replace('/\x1b\[[0-9;]*[A-Za-z]/', '', $text); // terminal colours
+        $text = self::plain($text); // again, for text that was inside JSON
         if (str_starts_with($text, '{') && is_array($j = json_decode($text, true))) { // apps that log JSON
             $r = ($ts !== null ? array_diff_key($j, ['ts' => 1, 'time' => 1, 'timestamp' => 1, '@timestamp' => 1]) : $j) + $r;
         } else {
             $r['message'] = $text;
         }
         return $out + array_filter(['ts' => $ts, 'host' => $host], fn($v) => $v !== null) + $r + ($app !== null ? ['app' => $app] : []);
+    }
+
+    /** Without terminal colours */
+    private static function plain(string $s): string
+    {
+        return preg_replace('/\x1b\[[0-9;]*[A-Za-z]/', '', $s);
     }
 }

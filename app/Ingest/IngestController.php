@@ -28,7 +28,11 @@ final class IngestController
         } catch (\PDOException $e) {
             error_log('PushMyLog ingest: ' . $e->getMessage());
             if ($e->getCode() === '42S22') { // new files, old table
-                (new Schema($this->db, $this->config))->upgradeIfNeeded();
+                try {
+                    (new Schema($this->db, $this->config))->upgradeIfNeeded();
+                } catch (\Throwable $u) { // still answer 503, or the shipper would drop this batch
+                    error_log('PushMyLog upgrade: ' . $u->getMessage());
+                }
             }
             // 503 is the one code that Vector, Fluent Bit and Fluentd all retry by default.
             throw new HttpError(503, 'Storage is busy. Please retry.', 5);

@@ -260,6 +260,15 @@ $is('compose', $line("web-1  | $iso9 ready", [], 'docker'), ['app' => 'web-1', '
 $is('partial', $line("$iso9 stdout P half", [], 'docker'), ['partial' => true, 'message' => 'half']);
 $is('not a container line', $line('a | b', [], 'docker'), ['message' => 'a | b']);
 
+$is('compose, custom name', $line("web  | $iso9 ready", [], 'docker'), ['app' => 'web', 'message' => 'ready', 'ts' => $want + 123]);
+$is('compose, coloured prefix', $line("\x1b[36mweb-1  |\x1b[0m {\"level\":\"error\",\"msg\":\"x\"}", [], 'docker'), ['app' => 'web-1', 'message' => 'x', 'level' => 3]);
+
+// ---- guard: allow list against whole ranges
+$overlaps = function (string $value, array $allow) { PushMyLog\Guard::run(['enabled' => false, 'allow_ips' => $allow]); return (new ReflectionMethod(PushMyLog\Guard::class, 'overlapsAllowed'))->invoke(null, $value); };
+same('allowed address inside the /64', true, $overlaps('2001:4860:abcd:1::/64', ['2001:4860:abcd:1::2']));
+same('another /64', false, $overlaps('2001:4860:abcd:2::/64', ['2001:4860:abcd:1::2']));
+same('allowed IPv4 range', true, $overlaps('8.8.8.8', ['8.8.8.0/24'])); same('other IPv4', false, $overlaps('8.8.9.8', ['8.8.8.0/24']));
+
 // ---- retention limit and old config files
 foreach ([14 => 7, 7 => 7, 3 => 3, 0 => 1] as $in => $out) same("retention $in", $out, PushMyLog\Config::normalize(['retention_days' => $in])['retention_days']);
 same('old config file', [7, ['q']], (fn($c) => [$c['retention_days'], $c['guard']['skip_params']])(PushMyLog\Config::normalize(['retention_days' => 14, 'rollup_days' => 365])));
@@ -295,7 +304,10 @@ $db->pdo()->exec('ALTER TABLE clients DROP COLUMN type'); $db->run("DELETE FROM 
 throws('ingest asks for a retry while upgrading', HttpError::class, fn() => $push($ka, '{"message":"up"}'), 503);
 same('then works', 1, $push($ka, '{"message":"up"}')['stored']);
 same('old sources keep detecting', 'auto', $sources->byKey($ka)['type']);
-$db->meta('last_rotate', (string) ($now - 86400)); $schema->rotateIfDue();
+$db->meta('last_rotate', (string) ($now - 86400)); $db->meta('rotate_error', 'old problem'); $schema->rotateIfDue();
+same('a good cleanup clears the error', '', $db->meta('rotate_error'));
+$other = new Db($config['db']); $other->value("SELECT GET_LOCK(?, 0)", [substr('pml_rotate_' . md5((string) $db->value('SELECT DATABASE()')), 0, 60)]);
+same('only one cleanup at a time', ['another cleanup is running'], $schema->rotate(null, 10, 0)); unset($other);
 same('daily cleanup runs by itself', gmdate('Ymd'), gmdate('Ymd', (int) $db->meta('last_rotate')));
 
 $raw = new LogReader($db, $a); $old = $nz(['ts' => $now - 7 * 86400 + 60, 'message' => 'edge']); (new PushMyLog\Store\LogWriter($db, $a))->store([$old], 1); $schema->rotate($now + 86400);

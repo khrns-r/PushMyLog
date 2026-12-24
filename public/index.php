@@ -15,7 +15,7 @@ $db = new Db($config['db']);
 flight\net\Request::$allowMethodOverride = false;
 
 // Shippers prove themselves with a key, and a blocked batch would be a lost batch, so the guard skips them.
-$machine = preg_match('~^/(ingest|health)(/|\?|$)~', $_SERVER['REQUEST_URI'] ?? '') === 1;
+$machine = preg_match('~^/(ingest|health)(/|\?|$)~i', $_SERVER['REQUEST_URI'] ?? '') === 1;
 if (!$machine) {
     Guard::run($config['guard']);
 }

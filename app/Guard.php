@@ -118,12 +118,22 @@ final class Guard
 
     public static function ip(): string { return self::$ip; }
 
+    /**
+     * Like event(), but not for requests that another website made the browser send. Otherwise a page
+     * with <img src=".../wp-login.php"> could get its visitors banned here. The request itself is still refused.
+     */
+    private static function score(string $type, int $points, string $detail): void
+    {
+        if (($_SERVER['HTTP_SEC_FETCH_SITE'] ?? '') === 'cross-site') self::log("{$type}_cross_site", 0, 0, $detail);
+        else self::event($type, $points, $detail);
+    }
+
     private static function inspect(): void
     {
         $uri = (string)($_SERVER['REQUEST_URI'] ?? '');
         $path = rawurldecode((string)strtok($uri, '?'));
         if (preg_match(self::TRAPS, $path)) {
-            self::event('trap', self::$c['ban_score'], $path);
+            self::score('trap', self::$c['ban_score'], $path);
             self::stopIfBanned();
             return;
         }
@@ -138,7 +148,7 @@ final class Guard
         $text .= "\n" . rawurldecode($text); // catches double encoding
         foreach (self::RULES as $name => [$regex, $points]) {
             if (preg_match($regex, $text, $m)) {
-                self::event($name, $points, $m[0]);
+                self::score($name, $points, $m[0]);
                 self::deny(403, 0);
                 return;
             }
@@ -155,7 +165,7 @@ final class Guard
         $q = $db->prepare('SELECT n FROM hits WHERE k=? AND s=?');
         $q->execute([self::$key, $slot]);
         $n = (int)$q->fetchColumn();
-        if ($n === $max + 1) self::event('rate', 25, (string)$n);
+        if ($n === $max + 1) self::score('rate', 25, (string)$n);
         if ($n > $max) self::deny(429, 60 - time() % 60);
         if (random_int(1, 500) === 1) self::cleanup();
     }
@@ -285,6 +295,17 @@ final class Guard
         if ($bits % 8) $mask .= chr(0xFF << (8 - $bits % 8) & 0xFF);
         $mask = str_pad($mask, 16, "\0");
         return [bin2hex($b & $mask), bin2hex($b | ~$mask)];
+    }
+
+    /** True if any allow-listed address is inside this IP or range. An IPv6 ban covers a whole /64. */
+    private static function overlapsAllowed(string $value): bool
+    {
+        $r = self::range($value);
+        foreach (self::$c['allow_ips'] as $allow) {
+            $a = self::range($allow);
+            if ($r && $a && $a[0] <= $r[1] && $a[1] >= $r[0]) return true;
+        }
+        return false;
     }
 
     /** Used by bin/guard.php */
@@ -419,7 +440,7 @@ final class Guard
             [$net] = explode('/', $b['k']);
             // Never send private, reserved or allow-listed addresses.
             if (!filter_var($net, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE)
-                || self::inRanges($net, self::$c['allow_ips'])) {
+                || self::overlapsAllowed($b['k'])) {
                 $done->execute([2, $b['k'], $b['until']]); // 2 = stays local
                 continue;
             }
