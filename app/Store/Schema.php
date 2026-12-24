@@ -59,6 +59,9 @@ final class Schema
 
         $done[] = $this->purge('rollup', 'bucket', $today - $this->config['rollup_days'] * self::DAY) . ' old rollup row(s) deleted';
         $done[] = $this->purge('samples', 'ts', $today - $this->config['metrics_days'] * self::DAY) . ' old sample(s) deleted';
+        if ($n = (new Clients($this->db))->finishDeleting(300)) {
+            $done[] = "$n deleted client(s) cleaned up";
+        }
         $this->purge('login_failures', 'at', $now - self::DAY);
         $this->db->meta('last_rotate', (string) $now);
         return $done;

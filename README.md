@@ -117,6 +117,10 @@ Put text containing a colon in quotes: `"localhost:8080"`.
 - API keys are stored as SHA-256 hashes. There is one kind of user: an admin who sees every client.
 - Reset a password: `php bin/install.php USERNAME`
 
+## Versions
+
+PushMyLog uses [ZeroVer](https://0ver.org): the major version stays 0. See `CHANGELOG.md` before upgrading, then extract the new files over the old ones. `config.php` and `storage/` are not in the zip, so they are kept.
+
 ## Development
 
 Release zips: `sh bin/package.sh`. Tests:

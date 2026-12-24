@@ -16,7 +16,10 @@
   "autoload": {
     "psr-4": {
       "PushMyLog\\": "app/"
-    }
+    },
+    "files": [
+      "app/Version.php"
+    ]
   },
   "config": {
     "optimize-autoloader": true,

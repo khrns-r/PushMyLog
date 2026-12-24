@@ -73,6 +73,7 @@ $pages = function () use ($app, $db, $config, $auth): Pages {
 foreach ([
     'GET /' => 'logs', 'GET /logs/@ts:[0-9]+/@id:[0-9A-Fa-f]{32}' => 'log', 'GET /metrics' => 'metrics',
     'GET /clients' => 'clients', 'POST /clients' => 'createClient', 'POST /clients/@id:[0-9]+' => 'updateClient',
+    'POST /clients/@id:[0-9]+/delete' => 'deleteClient',
     'POST /clients/@id:[0-9]+/keys' => 'addKey', 'POST /keys/@id:[0-9]+/revoke' => 'revokeKey',
     'GET /login' => 'loginForm', 'POST /login' => 'login', 'POST /logout' => 'logout',
     'GET /setup' => 'setupForm', 'POST /setup' => 'setup',

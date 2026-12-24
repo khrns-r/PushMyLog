@@ -3,10 +3,19 @@ namespace PushMyLog\Store;
 
 final class Clients
 {
+    /** Values of clients.active */
+    private const PAUSED = 0;
+    private const ACTIVE = 1;
+    private const DELETING = 2;
+
+    /** Tables with a client_id. The client row itself goes last. */
+    private const OWNED = ['api_keys', 'logs', 'rollup', 'samples', 'usage_daily'];
+
     public function __construct(private readonly Db $db)
     {
     }
 
+    /** Includes clients whose deletion is still running; those have deleting = true. */
     public function all(): array
     {
         $keys = [];
@@ -16,7 +25,8 @@ final class Clients
         $rows = $this->db->all('SELECT c.*, COALESCE(u.n, 0) today, COALESCE(u.bytes, 0) today_bytes,
               (SELECT MAX(last_at) FROM usage_daily x WHERE x.client_id = c.id) last_at
             FROM clients c LEFT JOIN usage_daily u ON u.client_id = c.id AND u.day = ? ORDER BY c.name', [gmdate('Y-m-d')]);
-        return array_map(fn($c) => $c + ['keys' => $keys[$c['id']] ?? []], $rows);
+        return array_map(fn($c) => ['active' => (int) $c['active'] === self::ACTIVE, 'deleting' => (int) $c['active'] === self::DELETING]
+            + $c + ['keys' => $keys[$c['id']] ?? []], $rows);
     }
 
     /** @return ?array{id:int,daily_quota:int,used:int} */
@@ -36,7 +46,8 @@ final class Clients
 
     public function update(int $id, int $quota, bool $active): void
     {
-        $this->db->run('UPDATE clients SET daily_quota = ?, active = ? WHERE id = ?', [$quota, (int) $active, $id]);
+        $this->db->run('UPDATE clients SET daily_quota = ?, active = ? WHERE id = ? AND active <> ?',
+            [$quota, $active ? self::ACTIVE : self::PAUSED, $id, self::DELETING]);
     }
 
     /** The full key is returned once and only its hash is stored. */
@@ -44,12 +55,50 @@ final class Clients
     {
         $key = 'pml_' . bin2hex(random_bytes(20));
         $this->db->run('INSERT INTO api_keys (client_id, key_hash, hint, created_at)
-            SELECT id, ?, ?, ? FROM clients WHERE id = ?', [hash('sha256', $key, true), substr($key, -4), time(), $clientId]);
+            SELECT id, ?, ?, ? FROM clients WHERE id = ? AND active <> ?',
+            [hash('sha256', $key, true), substr($key, -4), time(), $clientId, self::DELETING]);
         return $key;
     }
 
     public function revokeKey(int $keyId): void
     {
         $this->db->run('DELETE FROM api_keys WHERE id = ?', [$keyId]);
+    }
+
+    /**
+     * Stops the client at once, then removes its data in batches for up to $seconds.
+     * A large client may need another call; the daily cron job finishes what is left.
+     *
+     * @return bool true when nothing is left
+     */
+    public function delete(int $id, int $seconds): bool
+    {
+        $this->db->run('UPDATE clients SET active = ? WHERE id = ?', [self::DELETING, $id]);
+        $until = microtime(true) + $seconds;
+        foreach (self::OWNED as $table) {
+            do {
+                $n = $this->db->run("DELETE FROM $table WHERE client_id = ? LIMIT 5000", [$id])->rowCount();
+                if (microtime(true) > $until) {
+                    return false;
+                }
+            } while ($n === 5000);
+        }
+        $this->db->run('DELETE FROM clients WHERE id = ? AND active = ?', [$id, self::DELETING]);
+        return true;
+    }
+
+    /** @return int clients fully removed */
+    public function finishDeleting(int $seconds): int
+    {
+        $done = 0;
+        $until = microtime(true) + $seconds;
+        foreach ($this->db->all('SELECT id FROM clients WHERE active = ?', [self::DELETING]) as $c) {
+            $left = (int) ($until - microtime(true));
+            if ($left <= 0) {
+                break;
+            }
+            $done += (int) $this->delete((int) $c['id'], $left);
+        }
+        return $done;
     }
 }

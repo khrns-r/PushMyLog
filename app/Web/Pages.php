@@ -10,6 +10,8 @@ use PushMyLog\Store\Db;
 use PushMyLog\Store\LogReader;
 use PushMyLog\Store\Schema;
 
+use const PushMyLog\VERSION;
+
 final class Pages
 {
     public function __construct(
@@ -96,6 +98,7 @@ final class Pages
         $this->show('pages/clients', [
             'list' => $this->clients->all(), 'newKey' => $newKey, 'newKeyFor' => $newKeyFor,
             'url' => rtrim($this->config['url'], '/'), 'retention' => $this->config['retention_days'],
+            'version' => VERSION,
             'warnings' => (new Schema($this->db, $this->config))->warnings(),
         ]);
     }
@@ -117,6 +120,21 @@ final class Pages
     public function updateClient(string $id): void
     {
         $this->clients->update((int) $id, $this->quota(), $this->post('active') === '1');
+        $this->app->redirect('/clients');
+    }
+
+    /** Asks for the name, because this removes logs for good. */
+    public function deleteClient(string $id): void
+    {
+        $client = array_column($this->clients->all(), null, 'id')[(int) $id] ?? null;
+        if (!$client) {
+            throw new HttpError(404, 'That client no longer exists.');
+        }
+        if (!$client['deleting'] && trim($this->post('confirm')) !== $client['name']) {
+            throw new HttpError(422, 'The name does not match, so nothing was deleted.');
+        }
+        session_write_close();
+        $this->clients->delete((int) $id, 15);
         $this->app->redirect('/clients');
     }
 
@@ -190,7 +208,7 @@ final class Pages
     /** @return array{array,?array} all clients, and the chosen one */
     private function client(iterable|\ArrayAccess $get): array
     {
-        $list = $this->clients->all();
+        $list = array_values(array_filter($this->clients->all(), fn($c) => !$c['deleting']));
         $byId = array_column($list, null, 'id');
         return [$list, $byId[(int) ($get['client'] ?? 0)] ?? $list[0] ?? null];
     }

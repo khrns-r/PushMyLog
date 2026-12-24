@@ -13,14 +13,20 @@
   -d '{l}"level":"info","host":"test","app":"curl","message":"hello"{r}'</pre>
 </section>
 
-<section class="panel" n:foreach="$list as $c">
+{foreach $list as $c}
+<section n:if="$c['deleting']" class="panel">
+  <h2>{$c['name']} <small>(deleting)</small></h2>
+  <p>No longer accepts logs. There is a lot to remove, so the rest goes with the next daily cron job. You can also continue now.</p>
+  <form method="post" action="/clients/{$c['id']}/delete">{include '../partials/csrf.latte'}<button class="small">Continue deleting</button></form>
+</section>
+<section n:if="!$c['deleting']" class="panel">
   <h2>{$c['name']}{if !$c['active']} <small>(paused)</small>{/if}</h2>
   <p>{$c['today']|num} of {$c['daily_quota']|num} logs today, {round($c['today_bytes'] / 1048576, 1)} MB received.
     {if $c['last_at']}Last log {$c['last_at'] * 1000|when: 'd M H:i'}.{else}Nothing received yet.{/if}</p>
   <form method="post" action="/clients/{$c['id']}" class="bar">
     {include '../partials/csrf.latte'}
     {include '../partials/field.latte', label: 'Logs per day', name: 'quota', type: 'number', value: $c['daily_quota'], min: 1}
-    <label class="check"><input type="checkbox" name="active" value="1" checked={(bool) $c['active']}> Accept logs</label>
+    <label class="check"><input type="checkbox" name="active" value="1" checked={$c['active']}> Accept logs</label>
     <button class="small">Save</button>
   </form>
   <ul class="keys">
@@ -30,7 +36,17 @@
     </li>
   </ul>
   <form method="post" action="/clients/{$c['id']}/keys">{include '../partials/csrf.latte'}<button class="small">Add a key</button></form>
+  <details class="help">
+    <summary>Delete this client</summary>
+    <form method="post" action="/clients/{$c['id']}/delete" class="bar">
+      {include '../partials/csrf.latte'}
+      <p>This removes its keys, logs and metrics for good. To only stop new logs, untick "Accept logs" instead.</p>
+      {include '../partials/field.latte', label: "Type $c[name] to confirm", name: 'confirm'}
+      <button class="small danger">Delete client</button>
+    </form>
+  </details>
 </section>
+{/foreach}
 
 <form method="post" action="/clients" class="panel bar">
   <h2>Add a client</h2>
@@ -39,5 +55,5 @@
   {include '../partials/field.latte', label: 'Logs per day', name: 'quota', type: 'number', value: 200000, min: 1}
   <button>Add client</button>
 </form>
-<p class="meta">Logs are kept for {$retention} days for all clients.</p>
+<p class="meta">Logs are kept for {$retention} days for all clients. PushMyLog {$version}</p>
 {/block}

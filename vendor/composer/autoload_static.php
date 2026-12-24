@@ -8,6 +8,7 @@ class ComposerStaticInit30c222ca28ced34f4040b52216c951ff
 {
     public static $files = array (
         '4cdafd4a5191caf078235e7dd119fdaf' => __DIR__ . '/..' . '/flightphp/core/flight/autoload.php',
+        'a30ffc020970125ce6dfa2fd9558b3c7' => __DIR__ . '/../..' . '/app/Version.php',
     );
 
     public static $prefixLengthsPsr4 = array (
@@ -238,6 +239,7 @@ class ComposerStaticInit30c222ca28ced34f4040b52216c951ff
         'PushMyLog\\HttpError' => __DIR__ . '/../..' . '/app/HttpError.php',
         'PushMyLog\\Ingest\\Decoder' => __DIR__ . '/../..' . '/app/Ingest/Decoder.php',
         'PushMyLog\\Ingest\\IngestController' => __DIR__ . '/../..' . '/app/Ingest/IngestController.php',
+        'PushMyLog\\Ingest\\LineParser' => __DIR__ . '/../..' . '/app/Ingest/LineParser.php',
         'PushMyLog\\Ingest\\Normalizer' => __DIR__ . '/../..' . '/app/Ingest/Normalizer.php',
         'PushMyLog\\Level' => __DIR__ . '/../..' . '/app/Level.php',
         'PushMyLog\\Query\\Query' => __DIR__ . '/../..' . '/app/Query/Query.php',
@@ -248,6 +250,10 @@ class ComposerStaticInit30c222ca28ced34f4040b52216c951ff
         'PushMyLog\\Store\\LogReader' => __DIR__ . '/../..' . '/app/Store/LogReader.php',
         'PushMyLog\\Store\\LogWriter' => __DIR__ . '/../..' . '/app/Store/LogWriter.php',
         'PushMyLog\\Store\\Schema' => __DIR__ . '/../..' . '/app/Store/Schema.php',
+        'PushMyLog\\Web\\Auth' => __DIR__ . '/../..' . '/app/Web/Auth.php',
+        'PushMyLog\\Web\\Pages' => __DIR__ . '/../..' . '/app/Web/Pages.php',
+        'PushMyLog\\Web\\TimeRange' => __DIR__ . '/../..' . '/app/Web/TimeRange.php',
+        'PushMyLog\\Web\\View' => __DIR__ . '/../..' . '/app/Web/View.php',
         'QueryTranslator\\Languages\\Galach\\Generators\\Common\\Aggregate' => __DIR__ . '/..' . '/netgen/query-translator/lib/Languages/Galach/Generators/Common/Aggregate.php',
         'QueryTranslator\\Languages\\Galach\\Generators\\Common\\Visitor' => __DIR__ . '/..' . '/netgen/query-translator/lib/Languages/Galach/Generators/Common/Visitor.php',
         'QueryTranslator\\Languages\\Galach\\Generators\\ExtendedDisMax' => __DIR__ . '/..' . '/netgen/query-translator/lib/Languages/Galach/Generators/ExtendedDisMax.php',
