@@ -1,6 +1,8 @@
 <?php
 namespace PushMyLog\Store;
 
+use PushMyLog\HttpError;
+
 final class LogWriter
 {
     private const CHUNK = 500;
@@ -24,6 +26,7 @@ final class LogWriter
         }
 
         return $this->db->transaction(function () use ($byKey, $bytes) {
+            $this->lockClient();
             foreach (array_chunk($byKey, self::CHUNK) as $chunk) {
                 $params = [$this->clientId];
                 foreach ($chunk as $e) {
@@ -70,6 +73,7 @@ final class LogWriter
     public function storeSamples(array $samples, int $bytes): int
     {
         return $this->db->transaction(function () use ($samples, $bytes) {
+            $this->lockClient();
             foreach (array_chunk($samples, self::CHUNK) as $chunk) {
                 $params = [];
                 foreach ($chunk as $s) {
@@ -82,6 +86,14 @@ final class LogWriter
             $this->touch(count($samples), $bytes);
             return count($samples);
         });
+    }
+
+    /** Makes a delete wait for running writes, so it cannot leave rows behind. */
+    private function lockClient(): void
+    {
+        if ($this->db->value('SELECT 1 FROM clients WHERE id = ? AND active = 1 LOCK IN SHARE MODE', [$this->clientId]) === null) {
+            throw new HttpError(401, 'This client is paused or deleted.');
+        }
     }
 
     private function touch(int $n, int $bytes): void

@@ -46,6 +46,8 @@ dd { margin: 0; padding: 0; max-inline-size: none; overflow-wrap: anywhere; }
 .grow input { font-family: var(--font-mono); inline-size: 100%; }
 .check { display: flex; align-items: center; padding-block: var(--size-2); }
 .small { --_size: var(--font-size-0); padding-block: var(--size-1); }
+.danger { --_text: var(--error); }
+.help .bar > p { inline-size: 100%; }
 .grid { display: grid; gap: var(--gap); grid-template-columns: repeat(auto-fit, minmax(min(100%, 26rem), 1fr)); }
 .meta, .help { color: var(--text-2); }
 .help { margin-block: var(--size-3) var(--size-2); background: none; padding: 0; }

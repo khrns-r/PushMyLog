@@ -239,6 +239,25 @@ same('metrics filter', 1, $push($ka, json_encode(['date' => $now - 60, 'host' =>
 same('metrics read', ['Mem.used', 'cpu_p', 'user_p'], array_keys($ra->metrics($from, $to)));
 same('metrics are scoped', [], (new LogReader($db, $b))->metrics($from, $to));
 
+// ---- deleting a client
+$c = $clients->create('gamma', 100000); $kc = $clients->addKey($c);
+$push($kc, $many); $push($kc, json_encode(['date' => $now - 60, 'cpu' => 1]), 'metrics');
+$left = fn(int $id) => array_map(fn($t) => (int) $db->value("SELECT COUNT(*) FROM $t WHERE client_id = ?", [$id]), ['k' => 'api_keys', 'l' => 'logs', 'r' => 'rollup', 's' => 'samples', 'u' => 'usage_daily']);
+$others = [$left($a), $left($b)]; $names = fn() => array_column($clients->all(), 'name');
+ok('gamma has data in every table', min($left($c)) > 0, $left($c));
+same('no time left: not finished', false, $clients->delete($c, -1));
+same('marked as deleting', [false, true], array_values(array_intersect_key(array_column($clients->all(), null, 'id')[$c], ['active' => 1, 'deleting' => 1])));
+throws('refuses logs while deleting', HttpError::class, fn() => $push($kc, '{}'), 401);
+$clients->update($c, 5, true); $clients->addKey($c);
+same('cannot be revived', [true, 0], [array_column($clients->all(), null, 'id')[$c]['deleting'], $left($c)['k']]);
+throws('a write that already passed the key check', HttpError::class, fn() => (new PushMyLog\Store\LogWriter($db, $c))->storeSamples([['ts' => $now, 'host' => '', 'name' => 'x', 'value' => 1.0]], 1), 401);
+$schema->rotate(); // cron finishes the job
+same('nothing left', 0, array_sum($left($c))); ok('client row gone', !in_array('gamma', $names(), true));
+same('other clients untouched', $others, [$left($a), $left($b)]);
+same('name can be used again', true, $clients->create('gamma', 1) !== $c);
+same('deletes in one go', true, $clients->delete((int) $db->value("SELECT id FROM clients WHERE name = 'gamma'"), 15));
+ok('ZeroVer', (bool) preg_match('/^0\.\d+\.\d+$/', PushMyLog\VERSION)); ok('changelog has this version', str_contains(file_get_contents(__DIR__ . '/../CHANGELOG.md'), '## ' . PushMyLog\VERSION . ' - '));
+
 // ---- rotation really removes old data, and survives a stopped cron
 $before = (int) $db->value('SELECT COUNT(*) FROM logs');
 $schema->rotate($now + 10 * 86400);
