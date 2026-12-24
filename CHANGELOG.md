@@ -7,6 +7,20 @@ PushMyLog uses [ZeroVer](https://0ver.org): `0.MINOR.PATCH`, and the major versi
 
 The number lives in `app/Version.php`.
 
+## 0.5.0 - 2026-12-24
+
+### Added
+- Login backup: download it on the Account page and restore it on `/setup` after the database was rebuilt, or use `php bin/logins.php`. The password, linked authenticator app and recovery codes keep working. The file is encrypted with `setup_key`.
+- Size limit: when the database passes `max_db_mb`, the oldest day of logs is deleted early. If today's logs alone are too much, new logs get a 429 until there is room. The Sources page shows the size.
+
+### Changed
+- **Upgrade:** `max_db_mb` is 600 if `config.php` does not set it. Set it before upgrading if you keep more than that; `0` turns it off.
+- **Upgrade:** the logs table is compressed and takes about a third of the space. Storing logs takes about twice the CPU time, and text searches are slower. The upgrade runs once, after the next log or page view, and needs free space for a second, compressed copy. Hosts that do not allow compression keep the old format.
+- The example shipper configs send every 60 seconds instead of 10, and the Vector one leaves out successful requests for static files and health checks. Copy the changes into your own config if you want them.
+
+### Fixed
+- On MariaDB, one log with fields nested more than 30 levels deep blocked its whole batch forever. Levels below 20 are now stored as text.
+
 ## 0.4.0 - 2026-12-24
 
 ### Added

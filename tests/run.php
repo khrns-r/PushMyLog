@@ -363,6 +363,59 @@ $push($ka, $ndjson); $schema->rotate($now + 40 * 86400);
 same('fallback delete', 0, (int) $db->value('SELECT COUNT(*) FROM logs'));
 ok('fallback warns', count($schema->warnings()) === 1, $schema->warnings());
 
+// ---- compressed logs, and the upgrade from 0.4.0
+$options = fn() => strtolower((string) $db->value("SELECT CREATE_OPTIONS FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'logs'"));
+$schema->install(); ok('logs are compressed', str_contains($options(), 'row_format=compressed') && str_contains($options(), 'key_block_size=4'), $options());
+$db->pdo()->exec('ALTER TABLE logs ROW_FORMAT=DYNAMIC KEY_BLOCK_SIZE=0'); $db->meta('schema', '3');
+$big = ['message' => bin2hex(random_bytes(16000)), 'x' => base64_encode(random_bytes(40000)), 'host' => str_repeat('é', 64), 'app' => str_repeat('é', 64)];
+$push($ka, $ndjson); $push($ka, json_encode($big)); $n = (int) $db->value('SELECT COUNT(*) FROM logs'); $schema->maintain();
+ok('0.4.0 table gets compressed', str_contains($options(), 'compressed'), $options()); same('and keeps its logs', $n, (int) $db->value('SELECT COUNT(*) FROM logs'));
+same('a big log still fits', 1, $push($ka, json_encode(['message' => 'big'] + $big))['stored']);
+
+// ---- very deep logs do not block the batch
+$deep = fn(int $n) => str_repeat('{"a":', $n) . '{"password":"hunter2"}' . str_repeat('}', $n);
+foreach ([15, 25, 31, 100, 400] as $n) same("$n levels", 2, $push($ka, '[{"message":"next to ' . $n . '"},{"message":"deep ' . $n . '","x":' . $deep($n) . '}]')['stored']);
+same('deep secrets are masked', 0, (int) $db->value("SELECT COUNT(*) FROM logs WHERE attrs LIKE '%hunter2%'"));
+
+// ---- size limit
+$day = intdiv(time(), 86400) * 86400; $small = new Schema($db, ['max_db_mb' => 3] + $config); $w = new PushMyLog\Store\LogWriter($db, $a);
+$days = fn() => array_map(fn($r) => (int) $r['d'], $db->all('SELECT DISTINCT FLOOR(ts / 86400000) - ? d FROM logs ORDER BY d', [$day / 86400]));
+$fill = function () use ($db, $w, $day) {
+    $db->run('DELETE FROM logs'); $db->run('DELETE FROM rollup');
+    foreach ([-3, -2, -1, 0] as $d) $w->store(array_map(fn($i) => ['ts' => ($day + $d * 86400) * 1000 + $i, 'event_id' => random_bytes(16), 'received_at' => 1, 'level' => 6, 'host' => 'h', 'app' => 'a',
+        'message' => bin2hex(random_bytes(2000)), 'attrs' => null], range(0, 399)), 1);
+    $db->all('ANALYZE TABLE logs');
+};
+foreach (['with partitions', 'without partitions'] as $how) {
+    $how === 'with partitions' ? $schema->install() : $db->pdo()->exec('ALTER TABLE logs REMOVE PARTITIONING');
+    $fill(); $schema->cap(); same("under the limit, nothing goes $how", [-3, -2, -1, 0], $days());
+    $limit = (int) ceil($schema->size() / 1048576) - 1; $schema2 = new Schema($db, ['max_db_mb' => $limit] + $config); $schema2->cap(); $db->all('ANALYZE TABLE logs');
+    ok("oldest day goes first $how", $days()[0] > -3 && in_array(0, $days(), true), $days());
+    same("counts go with it $how", $days()[0], intdiv((int) $db->value('SELECT MIN(bucket) FROM rollup'), 86400) - intdiv($day, 86400));
+    ok("and says so $how", str_contains(implode($schema2->warnings()), 'deleted early')); same("not full $how", false, $schema2->full());
+}
+$schema->install(); $fill(); $tiny = new Schema($db, ['max_db_mb' => 1] + $config); $tiny->cap();
+same('today is never deleted', [0], $days()); same('so it is full', true, $tiny->full());
+throws('and refuses logs', HttpError::class, fn() => $push($ka, '{"message":"no room"}'), 429);
+$db->meta('cap_checked', '0'); (new Schema($db, ['max_db_mb' => 0] + $config))->maintain(); same('no limit: accepts again', 1, $push($ka, '{"message":"room"}')['stored']);
+
+// ---- login backup into a rebuilt database
+$sk = 'a-long-setup-key-123'; $bk = new PushMyLog\Store\LoginBackup($db, $sk);
+@session_start(); $fresh(); $auth->login('ani', $pw, $ip); $s3 = $auth->newSecret(); $rc3 = $auth->secondStep($codeFor($s3), $ip);
+$dump = fn() => [$db->all('SELECT name, pass_hash, totp_secret, totp_step FROM users ORDER BY name'), $db->all('SELECT u.name, HEX(code_hash) h FROM recovery_codes r JOIN users u ON u.id = r.user_id ORDER BY name, h')];
+$was = $dump(); $file = $bk->export();
+ok('nothing readable in it', !str_contains(base64_decode(substr($file, 19)), $s3) && !str_contains($file, 'ani"'));
+foreach (['users', 'recovery_codes', 'meta'] as $t) $db->pdo()->exec("DROP TABLE $t");
+$schema->install(); Auth::setPassword($db, 'zed', 'something else');
+throws('wrong setup key', HttpError::class, fn() => (new PushMyLog\Store\LoginBackup($db, 'another-setup-key-1'))->import($file), 422);
+throws('short setup key', HttpError::class, fn() => (new PushMyLog\Store\LoginBackup($db, 'short'))->export(), 422);
+throws('changed file', HttpError::class, fn() => $bk->import(substr_replace($file, $file[60] === 'A' ? 'B' : 'A', 60, 1)), 422); throws('other file', HttpError::class, fn() => $bk->import('hello'), 422);
+$db->run('DELETE FROM users'); same('restores', ['ani'], $bk->import(str_replace("\n", "\r\n", $file))); same('everything is back', $was, $dump());
+same('twice is fine', ['ani'], $bk->import($file)); same('still the same', $was, $dump());
+$fresh(); $auth->login('ani', $pw, $ip); same('same password and app, no new setup', [null, null], [$auth->newSecret(), $auth->user()]);
+$db->run('UPDATE users SET totp_step = 0'); same('app code works', [[], 'ani'], [$auth->secondStep($codeFor($s3), $ip), $auth->user()]);
+$fresh(); $auth->login('ani', $pw, $ip); same('recovery code works', [], $auth->secondStep($rc3[0], $ip)); session_write_close();
+
 // ---- every template compiles
 $latte = new Latte\Engine();
 foreach (glob(__DIR__ . '/../views/*/*.latte') as $f) { $err = ''; try { $latte->compile($f); } catch (Throwable $e) { $err = $e->getMessage(); } same('template ' . basename($f), '', $err); }

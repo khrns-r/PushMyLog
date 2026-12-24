@@ -57,6 +57,10 @@ final class IngestController
             throw new HttpError(429, 'Daily quota reached.', min(3600, 86400 - time() % 86400));
         }
 
+        if ((new Schema($this->db, $this->config))->full()) {
+            throw new HttpError(429, 'The database is full.', 600);
+        }
+
         $decoder = new Decoder($limits);
         $records = $decoder->decode($body, $server['HTTP_CONTENT_ENCODING'] ?? '', $server['CONTENT_TYPE'] ?? '');
         $text = fn(string $k) => is_string($query[$k] ?? null) ? trim($query[$k]) : '';

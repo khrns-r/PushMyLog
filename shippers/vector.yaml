@@ -19,11 +19,21 @@ sources:
   #                    syslog: { type: syslog, mode: udp, address: "10.0.0.1:5514" }
 
 transforms:
-  nginx_id: { type: remap, inputs: [nginx], source: .event_id = uuid_v7() }
-  apache_id: { type: remap, inputs: [apache], source: .event_id = uuid_v7() }
+  # Leaves out successful requests for static files and health checks, to save space on small hosting.
+  # To keep everything, delete these two and use inputs: [nginx] and [apache] below.
+  nginx_keep: &keep
+    type: filter
+    inputs: [nginx]
+    condition: |
+      !match(string!(.message), r'"(GET|HEAD) (/(health|healthz|ping|nginx_status|server-status)|[^ ?"]+\.(css|js|map|png|jpe?g|gif|svg|ico|webp|avif|woff2?|ttf))(\?[^ "]*)? HTTP/[0-9.]+" [23][0-9][0-9] ')
+  apache_keep: { <<: *keep, inputs: [apache] }
+
+  nginx_id: { type: remap, inputs: [nginx_keep], source: .event_id = uuid_v7() }
+  apache_id: { type: remap, inputs: [apache_keep], source: .event_id = uuid_v7() }
   syslog_id: { type: remap, inputs: [syslog], source: .event_id = uuid_v7() }
   docker_id: { type: remap, inputs: [docker], source: .event_id = uuid_v7() }
 
+# Sent every 60 seconds or 2000 logs, which is easy on shared hosting. Lower timeout_secs to see logs sooner.
 # ?tz= is this server's time zone. nginx error, Apache error and classic syslog lines do not state one.
 sinks:
   to_nginx:
@@ -33,7 +43,7 @@ sinks:
     compression: gzip
     encoding: { codec: json }
     framing: { method: newline_delimited }
-    batch: { max_events: 500, max_bytes: 1000000, timeout_secs: 10 }
+    batch: { max_events: 2000, max_bytes: 2000000, timeout_secs: 60 }
     buffer: { type: disk, max_size: 268435488, when_full: block }
     request: { concurrency: 1, headers: { X-Api-Key: "SECRET[keys.nginx]" } }
   to_apache:
@@ -43,7 +53,7 @@ sinks:
     compression: gzip
     encoding: { codec: json }
     framing: { method: newline_delimited }
-    batch: { max_events: 500, max_bytes: 1000000, timeout_secs: 10 }
+    batch: { max_events: 2000, max_bytes: 2000000, timeout_secs: 60 }
     buffer: { type: disk, max_size: 268435488, when_full: block }
     request: { concurrency: 1, headers: { X-Api-Key: "SECRET[keys.apache]" } }
   to_syslog:
@@ -53,7 +63,7 @@ sinks:
     compression: gzip
     encoding: { codec: json }
     framing: { method: newline_delimited }
-    batch: { max_events: 500, max_bytes: 1000000, timeout_secs: 10 }
+    batch: { max_events: 2000, max_bytes: 2000000, timeout_secs: 60 }
     buffer: { type: disk, max_size: 268435488, when_full: block }
     request: { concurrency: 1, headers: { X-Api-Key: "SECRET[keys.syslog]" } }
   to_docker:
@@ -63,6 +73,6 @@ sinks:
     compression: gzip
     encoding: { codec: json }
     framing: { method: newline_delimited }
-    batch: { max_events: 500, max_bytes: 1000000, timeout_secs: 10 }
+    batch: { max_events: 2000, max_bytes: 2000000, timeout_secs: 60 }
     buffer: { type: disk, max_size: 268435488, when_full: block }
     request: { concurrency: 1, headers: { X-Api-Key: "SECRET[keys.docker]" } }

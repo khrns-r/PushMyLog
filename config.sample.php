@@ -21,6 +21,10 @@ return [
 
     'retention_days' => 7,          // logs, volume counts and metrics; 7 is also the maximum
 
+    // When the database gets bigger than this, the oldest day of logs is deleted early. 0 = no limit.
+    // Stay well below your hosting quota: the files can be about 1.5 times the size counted here.
+    'max_db_mb' => 600,
+
     'limits' => [
         'body_bytes'     => 2 * 1024 * 1024,    // as received
         'inflated_bytes' => 16 * 1024 * 1024,   // after gzip

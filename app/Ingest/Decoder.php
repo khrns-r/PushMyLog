@@ -6,6 +6,7 @@ use PushMyLog\HttpError;
 /** Turns a request body into records: gzip or plain, JSON array, NDJSON, one object, or text lines. */
 final class Decoder
 {
+    private const DEPTH = 512;
     private const FLAGS = JSON_BIGINT_AS_STRING | JSON_INVALID_UTF8_SUBSTITUTE;
 
     public int $unparsed = 0;
@@ -29,13 +30,13 @@ final class Decoder
         }
 
         if ($body[0] === '[') {
-            $list = json_decode($body, true, 64, self::FLAGS);
+            $list = json_decode($body, true, self::DEPTH, self::FLAGS);
             if (is_array($list)) {
                 return $this->limit(array_map(fn($r) => is_array($r) ? $r : ['message' => $this->text($r)], $list));
             }
         }
         if ($body[0] === '{') {
-            $one = json_decode($body, true, 64, self::FLAGS);
+            $one = json_decode($body, true, self::DEPTH, self::FLAGS);
             if (is_array($one)) {
                 return [$one];
             }
@@ -44,7 +45,7 @@ final class Decoder
         $lines = $this->limit(preg_split('/\r?\n/', $body, -1, PREG_SPLIT_NO_EMPTY));
         $isText = str_starts_with($type, 'text/plain');
         return array_map(function (string $line) use ($isText) {
-            $r = !$isText || $line[0] === '{' ? json_decode($line, true, 64, self::FLAGS) : null;
+            $r = !$isText || $line[0] === '{' ? json_decode($line, true, self::DEPTH, self::FLAGS) : null;
             if (is_array($r)) {
                 return $r;
             }

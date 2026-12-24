@@ -10,4 +10,12 @@
   {include '../partials/field.latte', label: 'Password, 10 characters or more', name: 'password', type: 'password', autocomplete: 'new-password', minlength: 10}
   <button>Create tables and user</button>
 </form>
+<form method="post" action="/setup/restore" enctype="multipart/form-data" class="panel card">
+  <h2>Or restore your login</h2>
+  <p>Rebuilt the database? Use the backup from your <em>Account</em> page. Your password, authenticator app and recovery codes work as before.</p>
+  {include '../partials/csrf.latte'}
+  {include '../partials/field.latte', label: 'Setup key from config.php', name: 'setup_key', type: 'password'}
+  {include '../partials/field.latte', label: 'Login backup file', name: 'backup', type: 'file'}
+  <button>Create tables and restore login</button>
+</form>
 {/block}

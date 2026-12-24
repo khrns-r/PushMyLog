@@ -8,6 +8,7 @@ final class Normalizer
 {
     private const MESSAGE_BYTES = 32768;
     private const ATTRS_BYTES = 65535;
+    private const LEVELS = 20;
     private const JSON = JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE | JSON_PARTIAL_OUTPUT_ON_ERROR;
 
     /** Field names to look for, first match wins. Dots reach into nested objects. */
@@ -79,7 +80,7 @@ final class Normalizer
         if ($this->type === 'docker') {
             $r += ['format' => 'container']; // unless the line inside had a format of its own
         }
-        $r = $this->redact($r);
+        $r = self::shallow($this->redact($r));
 
         $text = is_string($message) ? $message : ($message === null ? '' : json_encode($this->redact((array) $message), self::JSON));
         $text = rtrim(mb_scrub($text, 'UTF-8'), "\r\n");
@@ -190,6 +191,17 @@ final class Normalizer
                 $r[$k] = '***';
             } elseif (is_array($v)) {
                 $r[$k] = $this->redact($v);
+            }
+        }
+        return $r;
+    }
+
+    /** MariaDB refuses JSON deeper than 31 levels, which would block the whole batch. Deeper parts are kept as text. */
+    private static function shallow(array $r, int $levels = self::LEVELS): array
+    {
+        foreach ($r as $k => $v) {
+            if (is_array($v)) {
+                $r[$k] = $levels > 1 ? self::shallow($v, $levels - 1) : json_encode($v, self::JSON);
             }
         }
         return $r;

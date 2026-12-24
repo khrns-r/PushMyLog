@@ -5,9 +5,10 @@ namespace PushMyLog\Store;
 final class Schema
 {
     /** Raise this when install() has something new to change in an existing database. */
-    private const VERSION = '3';
+    private const VERSION = '4';
     private const DAY = 86400;
     private const AHEAD = 3;
+    private const CAP_EVERY = 300; // seconds between two looks at the size
 
     public function __construct(private readonly Db $db, private readonly array $config)
     {
@@ -30,8 +31,23 @@ final class Schema
                 // No partition support on this host: rotate() falls back to batched deletes.
             }
         }
+        $this->compress();
         $this->rotate();
         $this->db->meta('schema', self::VERSION);
+    }
+
+    /** Logs shrink to about a third. Storing them takes about twice the CPU time. */
+    private function compress(): void
+    {
+        $options = (string) $this->db->value("SELECT CREATE_OPTIONS FROM information_schema.TABLES
+            WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'logs'");
+        if (stripos($options, 'compressed') === false) {
+            try {
+                $this->db->pdo()->exec('ALTER TABLE logs ROW_FORMAT=COMPRESSED KEY_BLOCK_SIZE=4');
+            } catch (\PDOException $e) {
+                error_log('PushMyLog: this host does not allow compressed tables: ' . $e->getMessage());
+            }
+        }
     }
 
     private function addColumn(string $table, string $column, string $type): void
@@ -50,6 +66,14 @@ final class Schema
         }
     }
 
+    /** What runs after an answer was sent. No cron job is needed. */
+    public function maintain(): void
+    {
+        $this->upgradeIfNeeded();
+        $this->rotateIfDue();
+        $this->capIfDue();
+    }
+
     /** Runs rotate() with the first request of each UTC day, so no cron job is needed. */
     public function rotateIfDue(): void
     {
@@ -63,6 +87,71 @@ final class Schema
             $this->db->meta('rotate_error', mb_strcut($e->getMessage(), 0, 250));
             throw $e;
         }
+    }
+
+    private function capIfDue(): void
+    {
+        if ($this->config['max_db_mb'] > 0 ? (int) $this->db->meta('cap_checked') <= time() - self::CAP_EVERY : $this->full()) {
+            $this->db->meta('cap_checked', (string) time());
+            $this->db->limitQueries(0);
+            $this->cap();
+        }
+    }
+
+    /** Deletes the oldest days until the database fits in max_db_mb. If only today is left, new logs are refused. */
+    public function cap(?int $now = null, int $seconds = 10): void
+    {
+        $this->once('rotate', 0, function () use ($now, $seconds) {
+            $today = intdiv($now ?? time(), self::DAY) * self::DAY;
+            $max = $this->config['max_db_mb'] * 1048576;
+            $until = microtime(true) + $seconds;
+            $full = false;
+            while ($max > 0 && $this->size() > $max && microtime(true) < $until) {
+                $end = $this->oldestDayEnd($today);
+                if ($end === null) {
+                    $full = true;
+                    break;
+                }
+                $old = array_keys(array_filter($this->partitions(), fn($b) => is_int($b) && $b <= $end * 1000));
+                if ($old) {
+                    $this->db->pdo()->exec('ALTER TABLE logs DROP PARTITION ' . implode(', ', $old));
+                } else { // no partitions, or late logs that landed in a newer one
+                    $this->purge('logs', 'ts', $end * 1000);
+                }
+                $this->purge('rollup', 'bucket', $end); // or the charts would count logs that are gone
+                $this->db->meta('cap_until', (string) $end);
+                if (!$old) { // after a delete the size shrinks with a delay, so look again next time before taking another day
+                    $this->db->all('ANALYZE TABLE logs');
+                    break;
+                }
+            }
+            $this->db->meta('disk_full', $full ? '1' : '');
+        });
+    }
+
+    /** End of the oldest day before today that has logs, in seconds. */
+    private function oldestDayEnd(int $today): ?int
+    {
+        $ts = null; // MIN(ts) alone would read a whole index, as every index starts with client_id
+        foreach ($this->db->all('SELECT id FROM clients') as $c) {
+            $first = $this->db->value('SELECT MIN(ts) FROM logs WHERE client_id = ?', [$c['id']]);
+            $ts = $first === null ? $ts : min($ts ?? PHP_INT_MAX, (int) $first);
+        }
+        $end = $ts === null ? null : (intdiv($ts, self::DAY * 1000) + 1) * self::DAY;
+        return $end !== null && $end <= $today ? $end : null;
+    }
+
+    /** Bytes used by all tables, as hosting panels count them. */
+    public function size(): int
+    {
+        $this->db->freshSizes();
+        return (int) $this->db->value('SELECT SUM(DATA_LENGTH + INDEX_LENGTH) FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE()');
+    }
+
+    /** True while the size limit is reached and only today's logs are left. */
+    public function full(): bool
+    {
+        return $this->db->meta('disk_full') === '1';
     }
 
     /** Lets only one request do the work. Others wait up to $wait seconds, then skip it. */
@@ -147,6 +236,11 @@ final class Schema
         $w = [];
         if ($e = $this->db->meta('rotate_error')) {
             $w[] = "Old logs could not be removed: $e";
+        }
+        if ($this->full()) {
+            $w[] = "The database has reached its limit of {$this->config['max_db_mb']} MB with today's logs alone, so new logs are refused. Raise max_db_mb in config.php, or send less.";
+        } elseif (($until = (int) $this->db->meta('cap_until')) > time() - $this->config['retention_days'] * self::DAY) {
+            $w[] = 'Logs from before ' . gmdate('d M Y', $until) . " (UTC) were deleted early to stay under {$this->config['max_db_mb']} MB.";
         }
         if (!$this->partitions()) {
             $w[] = 'This database does not support partitions. Old logs are deleted in batches, which is slower.';

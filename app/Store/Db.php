@@ -70,6 +70,15 @@ final class Db
             : 'SET SESSION max_execution_time = ' . $seconds * 1000);
     }
 
+    /** MySQL 8 shows table sizes that are up to a day old unless told otherwise. MariaDB has no such cache. */
+    public function freshSizes(): void
+    {
+        $this->pdo();
+        if (!$this->maria) {
+            $this->pdo()->exec('SET SESSION information_schema_stats_expiry = 0');
+        }
+    }
+
     public static function isTimeout(\Throwable $e): bool
     {
         return $e instanceof \PDOException && in_array($e->errorInfo[1] ?? 0, [1969, 3024], true);

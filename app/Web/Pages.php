@@ -8,6 +8,7 @@ use PushMyLog\Query\Query;
 use PushMyLog\Query\QueryError;
 use PushMyLog\Store\Sources;
 use PushMyLog\Store\Db;
+use PushMyLog\Store\LoginBackup;
 use PushMyLog\Store\LogReader;
 use PushMyLog\Store\Schema;
 use PushMyLog\SourceType;
@@ -95,11 +96,12 @@ final class Pages
 
     public function sources(?string $newKey = null, ?int $newKeyFor = null): void
     {
+        $schema = new Schema($this->db, $this->config);
         $this->show('pages/sources', [
             'list' => $this->sources->all(), 'newKey' => $newKey, 'newKeyFor' => $newKeyFor,
             'url' => rtrim($this->config['url'], '/'), 'retention' => $this->config['retention_days'],
             'types' => SourceType::options(), 'guard' => Guard::summary(),
-            'warnings' => (new Schema($this->db, $this->config))->warnings(),
+            'warnings' => $schema->warnings(), 'size' => $schema->size(), 'maxMb' => $this->config['max_db_mb'],
         ]);
     }
 
@@ -218,6 +220,26 @@ final class Pages
         $this->account('Wrong password.');
     }
 
+    /** Downloads the logins, to restore them on /setup after the database was rebuilt. */
+    public function backupLogins(): void
+    {
+        if (!$this->auth->confirm($this->post('password'), $_SERVER['REMOTE_ADDR'] ?? '')) {
+            Guard::event('login_fail', 20);
+            $this->app->response()->status(401);
+            $this->account('Wrong password.');
+            return;
+        }
+        $text = $this->loginBackup()->export();
+        header('Content-Type: text/plain; charset=utf-8');
+        header('Content-Disposition: attachment; filename="pushmylog-logins-' . gmdate('Y-m-d') . '.txt"');
+        echo $text;
+    }
+
+    private function loginBackup(): LoginBackup
+    {
+        return new LoginBackup($this->db, (string) ($this->config['setup_key'] ?? ''));
+    }
+
     public function logout(): void
     {
         $this->auth->logout();
@@ -233,6 +255,28 @@ final class Pages
     /** First run only: creates the tables and the admin. For hosts without SSH. */
     public function setup(): void
     {
+        $this->checkSetupKey();
+        (new Schema($this->db, $this->config))->install();
+        Auth::setPassword($this->db, $this->post('name'), $this->post('password'));
+        $this->auth->begin($this->post('name'), true);
+        $this->app->redirect('/mfa');
+    }
+
+    /** First run only, instead of setup(): creates the tables and brings back the logins from a backup. */
+    public function restoreLogins(): void
+    {
+        $this->checkSetupKey();
+        $file = $_FILES['backup'] ?? [];
+        if (($file['error'] ?? null) !== UPLOAD_ERR_OK || $file['size'] > 1048576) {
+            throw new HttpError(422, 'Choose the login backup file.');
+        }
+        (new Schema($this->db, $this->config))->install();
+        $this->loginBackup()->import((string) file_get_contents($file['tmp_name']));
+        $this->app->redirect('/login');
+    }
+
+    private function checkSetupKey(): void
+    {
         $this->setupOpen();
         $want = (string) $this->config['setup_key'];
         if (strlen($want) < 16 || !hash_equals($want, $this->post('setup_key'))) {
@@ -240,10 +284,6 @@ final class Pages
             sleep(1);
             throw new HttpError(403, 'Wrong setup key. It must match setup_key in config.php and be at least 16 characters.');
         }
-        (new Schema($this->db, $this->config))->install();
-        Auth::setPassword($this->db, $this->post('name'), $this->post('password'));
-        $this->auth->begin($this->post('name'), true);
-        $this->app->redirect('/mfa');
     }
 
     private function setupOpen(): void

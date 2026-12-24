@@ -57,5 +57,5 @@
   {include '../partials/field.latte', label: 'Logs per day', name: 'quota', type: 'number', value: 200000, min: 1}
   <button>Add source</button>
 </form>
-<p class="meta">Logs, volume counts and metrics are kept for {$retention} days. Guard: {$guard}. PushMyLog {$version}</p>
+<p class="meta">Logs, volume counts and metrics are kept for {$retention} days. Database: {round($size / 1048576, 1)} MB{if $maxMb} of {$maxMb|num} MB{/if}. Guard: {$guard}. PushMyLog {$version}</p>
 {/block}

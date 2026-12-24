@@ -40,6 +40,7 @@ dd { margin: 0; padding: 0; max-inline-size: none; overflow-wrap: anywhere; }
 .panel { border: 1px solid var(--line); border-radius: var(--radius-3); padding: var(--size-4); display: grid; gap: var(--gap); justify-items: start; }
 .panel > pre, .panel > .chart { inline-size: 100%; }
 .card { inline-size: min(100%, 24rem); margin: 10vh auto; justify-items: stretch; }
+.card + .card { margin-block-start: 0; }
 .bar { display: flex; flex-wrap: wrap; align-items: end; gap: var(--gap); }
 .bar > h2 { inline-size: 100%; }
 .grow { flex: 1 1 24rem; }

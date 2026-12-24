@@ -20,13 +20,13 @@ if (!$machine) {
     Guard::run($config['guard']);
 }
 
-// Daily cleanup, after the visitor has the answer.
+// Upgrade, daily cleanup and size limit, after the visitor has the answer.
 $cleanup = fn() => register_shutdown_function(function () use ($db, $config) {
     try {
         session_status() === PHP_SESSION_ACTIVE && session_write_close();
         function_exists('fastcgi_finish_request') ? fastcgi_finish_request()
             : (function_exists('litespeed_finish_request') && litespeed_finish_request());
-        (new Schema($db, $config))->rotateIfDue();
+        (new Schema($db, $config))->maintain();
     } catch (Throwable $e) {
         error_log('PushMyLog cleanup: ' . $e->getMessage());
     }
@@ -56,8 +56,8 @@ $app->map('notFound', fn() => throw new HttpError(404, 'Page not found.'));
 
 // --- machine endpoints: no session, no cookies
 $ingest = function (string $path = '') use ($app, $db, $config, $cleanup) {
+    $cleanup(); // also after a refusal, or a full database would never get room again
     $app->json((new IngestController($db, $config))->handle($path, $app->request()->getBody(), $_SERVER, $_GET));
-    $cleanup();
 };
 $app->route('POST /ingest', fn() => $ingest());
 $app->route('POST /ingest/@path', $ingest);
@@ -79,7 +79,7 @@ $pages = function () use ($app, $db, $config, $auth, $cleanup): Pages {
     }
     $auth->start();
     $path = parse_url($app->request()->url, PHP_URL_PATH);
-    if (!in_array($path, ['/login', '/setup', '/mfa'], true) && $auth->user() === null) {
+    if (!in_array($path, ['/login', '/setup', '/setup/restore', '/mfa'], true) && $auth->user() === null) {
         if ($app->request()->getHeader('HX-Request')) {
             header('HX-Redirect: /login'); // a partial cannot show the login page
         }
@@ -102,8 +102,8 @@ foreach ([
     'POST /sources/@id:[0-9]+/delete' => 'deleteSource',
     'POST /sources/@id:[0-9]+/keys' => 'addKey', 'POST /keys/@id:[0-9]+/revoke' => 'revokeKey',
     'GET /login' => 'loginForm', 'POST /login' => 'login', 'POST /logout' => 'logout',
-    'GET /mfa' => 'mfaForm', 'POST /mfa' => 'mfa', 'GET /account' => 'account', 'POST /account/mfa' => 'relinkMfa',
-    'GET /setup' => 'setupForm', 'POST /setup' => 'setup',
+    'GET /mfa' => 'mfaForm', 'POST /mfa' => 'mfa', 'GET /account' => 'account', 'POST /account/mfa' => 'relinkMfa', 'POST /account/backup' => 'backupLogins',
+    'GET /setup' => 'setupForm', 'POST /setup' => 'setup', 'POST /setup/restore' => 'restoreLogins',
 ] as $route => $method) {
     $app->route($route, fn(...$args) => $pages()->$method(...$args));
 }

@@ -2,7 +2,7 @@
 
 A small log manager for ordinary PHP and MySQL hosting such as cPanel. Shippers push logs over HTTP; you search, count and chart them in the browser. Inspired by PimpMyLog, which reads local files instead.
 
-Needs PHP 8.2+ (pdo_mysql, mbstring, zlib) and MySQL 8 or MariaDB. Tested with PHP 8.3, MySQL 8.0 and MariaDB 10.11. No Node, Composer, Redis or background service on the server.
+Needs PHP 8.2+ (pdo_mysql, mbstring, zlib, and openssl for login backups) and MySQL 8 or MariaDB. Tested with PHP 8.3, MySQL 8.0, MariaDB 10.6 and 10.11. No Node, Composer, Redis or background service on the server.
 
 ## Install
 
@@ -67,7 +67,7 @@ some-command 2>&1 | curl "https://logs.example.com/ingest?app=backup&host=vm1" \
 | 200 | Stored |
 | 401 | Wrong key, or source paused |
 | 413 | Batch too large. Not retried, so lower the batch size |
-| 429 | Daily quota reached |
+| 429 | Daily quota or database size limit reached |
 | 503 | Database busy. Shippers retry |
 
 ## Built-in parsing
@@ -125,6 +125,15 @@ It needs the `pdo_sqlite` extension. Without it the site works and the Sources p
 
 Everything is kept for 7 days at most. Set `retention_days` lower to use less space. Old data goes with the first request of each day; run `php bin/rotate.php` from cron only if the site can go days without a visit or a log.
 
+## Disk space
+
+Hosting plans are small, so PushMyLog has a size limit. When the database passes `max_db_mb` in `config.php` (600 MB unless you change it), the oldest day of logs goes early. Today's logs are never deleted: if they alone are too much, new logs are refused with a 429 until there is room. The size is checked every 5 minutes while logs arrive or pages are opened.
+
+- The size counted is data plus indexes. The files on disk can be about 1.5 times bigger, so stay well below your quota.
+- Logs are stored compressed where the host allows it. 200,000 nginx lines took about 40 MB plus volume counts in a test.
+- To use less, let shippers drop what you never read. `shippers/vector.yaml` leaves out successful requests for static files and health checks.
+- Shippers send every 60 seconds, so logs show up to a minute late. Lower `timeout_secs` or `flush` if you want them sooner.
+
 ## Security notes
 
 - Every log read is bound to one source in `LogReader`. All typed values are bound parameters.
@@ -141,6 +150,14 @@ Every login needs the password and a 6-digit code from an authenticator app (TOT
 - **Lost both:** `php bin/install.php USERNAME --reset-mfa`. Without SSH, run `UPDATE users SET totp_secret = NULL` in phpMyAdmin. The next login links a new app.
 - Codes depend on the time, so the clock of the server and the phone must be right to within 30 seconds.
 - Recovery codes are stored as hashes. The app secret has to be readable by PushMyLog, so **a copy of the database includes it**.
+
+### Rebuilding the database
+
+To keep your login, download the backup on the *Account* page first. With the new, empty database, open `/setup` and restore it under *Or restore your login*. The password, authenticator app and recovery codes work as before. Sources, API keys and logs are not in it.
+
+With SSH: `php bin/logins.php export FILE` before, and `php bin/logins.php import FILE` after.
+
+The file is encrypted with `setup_key`, so **keep `setup_key` in `config.php`**. Whoever has both the file and that key can log in as you.
 
 ## Versions
 

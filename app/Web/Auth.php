@@ -73,6 +73,12 @@ final class Auth
         return true;
     }
 
+    /** Asks the logged-in user for the password once more. */
+    public function confirm(string $pass, string $ip): bool
+    {
+        return $this->checkPassword((string) $this->user(), $pass, $ip);
+    }
+
     /** Lets a logged-in user link another authenticator app. The old one works until the new one is confirmed. */
     public function relink(string $pass, string $ip): bool
     {

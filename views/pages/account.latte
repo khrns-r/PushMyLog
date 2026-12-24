@@ -9,4 +9,11 @@
   {include '../partials/field.latte', label: 'Your password', name: 'password', type: 'password', autocomplete: 'current-password'}
   <button>Link an app again</button>
 </form>
+<form method="post" action="/account/backup" class="panel">
+  <h2>Login backup</h2>
+  <p>Download this before you rebuild the database, then restore it on the setup page. It holds your password hash, authenticator app and recovery codes, not your sources or logs. It is encrypted with <code>setup_key</code> from <code>config.php</code>, so keep that key.</p>
+  {include '../partials/csrf.latte'}
+  {include '../partials/field.latte', label: 'Your password', name: 'password', type: 'password', autocomplete: 'current-password'}
+  <button>Download login backup</button>
+</form>
 {/block}

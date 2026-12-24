@@ -1,6 +1,6 @@
 # Not run against a real Fluent Bit yet. The server was tested with the same JSON format.
 service:
-  flush: 10
+  flush: 60             # seconds. Use 10 if this server writes more than 80 lines a second: 5000 per request is the limit
   storage.path: /var/lib/fluent-bit/buffer
 
 pipeline:
