@@ -4,7 +4,7 @@ namespace PushMyLog\Web;
 /** Reads ?range=1h, or ?from= and ?to= in milliseconds. A range always applies. */
 final class TimeRange
 {
-    public const PRESETS = ['15m' => 900, '1h' => 3600, '6h' => 21600, '24h' => 86400, '3d' => 259200, '7d' => 604800, '14d' => 1209600, '30d' => 2592000];
+    public const PRESETS = ['15m' => 900, '1h' => 3600, '6h' => 21600, '24h' => 86400, '3d' => 259200, '7d' => 604800];
 
     private function __construct(public readonly int $from, public readonly int $to, public readonly ?string $preset)
     {

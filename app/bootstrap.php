@@ -12,4 +12,4 @@ if (!is_file($file)) {
     http_response_code(503);
     exit("Copy config.sample.php to config.php and fill it in.\n");
 }
-return require $file;
+return PushMyLog\Config::normalize(require $file);

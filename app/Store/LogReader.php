@@ -6,13 +6,13 @@ use PushMyLog\Query\Query;
 use PushMyLog\Query\QueryError;
 use PushMyLog\Query\SqlGenerator;
 
-/** All log reads. Bound to one client when created, so no query can forget the filter. */
+/** All log reads. Bound to one source when created, so no query can forget the filter. */
 final class LogReader
 {
     private const MAX_BUCKETS = 1500;
     private const MAX_SERIES = 7; // one colour each in app.css, then "(other)"
 
-    public function __construct(private readonly Db $db, private readonly int $clientId)
+    public function __construct(private readonly Db $db, private readonly int $sourceId)
     {
     }
 
@@ -32,7 +32,7 @@ final class LogReader
     public function one(int $ts, string $id): ?array
     {
         return $this->db->all('SELECT ts, HEX(event_id) id, received_at, level, host, app, message, attrs
-            FROM logs WHERE client_id = ? AND ts = ? AND event_id = ?', [$this->clientId, $ts, hex2bin($id)])[0] ?? null;
+            FROM logs WHERE client_id = ? AND ts = ? AND event_id = ?', [$this->sourceId, $ts, hex2bin($id)])[0] ?? null;
     }
 
     /** @return array<int,array{0:string[],1:int}> field values and count */
@@ -104,14 +104,14 @@ final class LogReader
         [$f, $t] = [intdiv($from, 1000), intdiv($to, 1000)];
         $step = max(60, self::niceStep($t - $f));
         $names = $this->db->all('SELECT DISTINCT name FROM samples WHERE client_id = ? AND ts BETWEEN ? AND ? ORDER BY name LIMIT ' . $maxCharts,
-            [$this->clientId, $f, $t]);
+            [$this->sourceId, $f, $t]);
         if (!$names) {
             return [];
         }
         $names = array_column($names, 'name');
         $rows = $this->db->all("SELECT name, host, FLOOR(ts / $step) b, AVG(value) v FROM samples
             WHERE client_id = ? AND name IN (" . implode(',', array_fill(0, count($names), '?')) . ') AND ts BETWEEN ? AND ?
-            GROUP BY name, host, b', [$this->clientId, ...$names, $f, $t]);
+            GROUP BY name, host, b', [$this->sourceId, ...$names, $f, $t]);
         $first = intdiv($f, $step);
         $idx = range(0, intdiv($t, $step) - $first);
         $out = [];
@@ -136,13 +136,13 @@ final class LogReader
 
     private function scope(Query $q, int $from, int $to): array
     {
-        return ["client_id = ? AND ts BETWEEN ? AND ? AND ({$q->where})", [$this->clientId, $from, $to, ...$q->params]];
+        return ["client_id = ? AND ts BETWEEN ? AND ? AND ({$q->where})", [$this->sourceId, $from, $to, ...$q->params]];
     }
 
     private function rollupScope(Query $q, int $from, int $to): array
     {
         return ["client_id = ? AND bucket BETWEEN ? AND ? AND ({$q->where})",
-            [$this->clientId, intdiv($from, 60000) * 60, intdiv($to, 1000), ...$q->params]];
+            [$this->sourceId, intdiv($from, 60000) * 60, intdiv($to, 1000), ...$q->params]];
     }
 
     /** @return array{string[],array,bool} SQL, params, and whether the rollup table can be used */

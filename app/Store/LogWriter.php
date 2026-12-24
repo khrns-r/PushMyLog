@@ -7,7 +7,7 @@ final class LogWriter
 {
     private const CHUNK = 500;
 
-    public function __construct(private readonly Db $db, private readonly int $clientId)
+    public function __construct(private readonly Db $db, private readonly int $sourceId)
     {
     }
 
@@ -26,9 +26,9 @@ final class LogWriter
         }
 
         return $this->db->transaction(function () use ($byKey, $bytes) {
-            $this->lockClient();
+            $this->lockSource();
             foreach (array_chunk($byKey, self::CHUNK) as $chunk) {
-                $params = [$this->clientId];
+                $params = [$this->sourceId];
                 foreach ($chunk as $e) {
                     array_push($params, $e['ts'], $e['event_id']);
                 }
@@ -42,7 +42,7 @@ final class LogWriter
             foreach (array_chunk($byKey, self::CHUNK) as $chunk) {
                 $params = [];
                 foreach ($chunk as $e) {
-                    array_push($params, $this->clientId, $e['ts'], $e['event_id'], $e['received_at'],
+                    array_push($params, $this->sourceId, $e['ts'], $e['event_id'], $e['received_at'],
                         $e['level'], $e['host'], $e['app'], $e['message'], $e['attrs']);
                     $bucket = intdiv($e['ts'], 60000) * 60;
                     // Host and app compare case-insensitively in MySQL, so ON DUPLICATE merges any case variants.
@@ -57,7 +57,7 @@ final class LogWriter
             foreach (array_chunk($counts, self::CHUNK) as $chunk) {
                 $params = [];
                 foreach ($chunk as $c) {
-                    array_push($params, $this->clientId, ...$c);
+                    array_push($params, $this->sourceId, ...$c);
                 }
                 $this->db->run('INSERT INTO rollup (client_id, bucket, host, app, level, n) VALUES '
                     . implode(',', array_fill(0, count($chunk), '(?,?,?,?,?,?)'))
@@ -73,11 +73,11 @@ final class LogWriter
     public function storeSamples(array $samples, int $bytes): int
     {
         return $this->db->transaction(function () use ($samples, $bytes) {
-            $this->lockClient();
+            $this->lockSource();
             foreach (array_chunk($samples, self::CHUNK) as $chunk) {
                 $params = [];
                 foreach ($chunk as $s) {
-                    array_push($params, $this->clientId, $s['name'], $s['host'], $s['ts'], $s['value']);
+                    array_push($params, $this->sourceId, $s['name'], $s['host'], $s['ts'], $s['value']);
                 }
                 $this->db->run('INSERT INTO samples (client_id, name, host, ts, value) VALUES '
                     . implode(',', array_fill(0, count($chunk), '(?,?,?,?,?)'))
@@ -89,10 +89,10 @@ final class LogWriter
     }
 
     /** Makes a delete wait for running writes, so it cannot leave rows behind. */
-    private function lockClient(): void
+    private function lockSource(): void
     {
-        if ($this->db->value('SELECT 1 FROM clients WHERE id = ? AND active = 1 LOCK IN SHARE MODE', [$this->clientId]) === null) {
-            throw new HttpError(401, 'This client is paused or deleted.');
+        if ($this->db->value('SELECT 1 FROM clients WHERE id = ? AND active = 1 LOCK IN SHARE MODE', [$this->sourceId]) === null) {
+            throw new HttpError(401, 'This source is paused or deleted.');
         }
     }
 
@@ -100,6 +100,6 @@ final class LogWriter
     {
         $this->db->run('INSERT INTO usage_daily (client_id, day, n, bytes, last_at) VALUES (?, ?, ?, ?, ?)
             ON DUPLICATE KEY UPDATE n = n + VALUES(n), bytes = bytes + VALUES(bytes), last_at = VALUES(last_at)',
-            [$this->clientId, gmdate('Y-m-d'), $n, $bytes, time()]);
+            [$this->sourceId, gmdate('Y-m-d'), $n, $bytes, time()]);
     }
 }

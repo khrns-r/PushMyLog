@@ -1,5 +1,5 @@
-{var $c = $client['id']}
-<details n:foreach="$page['rows'] as $r" class="log {$r['level']|group}" hx-get="/logs/{$r['ts']}/{$r['id']}?client={$c}" hx-trigger="toggle once" hx-target="find .detail">
+{var $c = $source['id']}
+<details n:foreach="$page['rows'] as $r" class="log {$r['level']|group}" hx-get="/logs/{$r['ts']}/{$r['id']}?source={$c}" hx-trigger="toggle once" hx-target="find .detail">
   <summary>
     <time>{$r['ts']|when}</time>
     <span class="lvl">{$r['level']|level}</span>
@@ -10,5 +10,5 @@
 </details>
 {if $page['more']}
   {var $last = end($page['rows'])}
-  <button class="more" hx-get="/?{http_build_query([client: $c, q: $q, from: $range->from, to: $range->to, before: "$last[ts]-$last[id]"])}" hx-swap="outerHTML">Load older logs</button>
+  <button class="more" hx-get="/?{http_build_query([source: $c, q: $q, from: $range->from, to: $range->to, before: "$last[ts]-$last[id]"])}" hx-swap="outerHTML">Load older logs</button>
 {/if}

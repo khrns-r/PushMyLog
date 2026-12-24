@@ -19,9 +19,7 @@ return [
     // classic syslog. '' means the same as above. Override per shipper with ?tz=UTC in the URL.
     'log_timezone' => '',
 
-    'retention_days' => 14,         // raw logs, all clients
-    'rollup_days'    => 365,        // per-minute counts for the volume chart
-    'metrics_days'   => 30,         // CPU, memory and other samples
+    'retention_days' => 7,          // logs, volume counts and metrics; 7 is also the maximum
 
     'limits' => [
         'body_bytes'     => 2 * 1024 * 1024,    // as received
@@ -33,4 +31,19 @@ return [
     // Values under these keys are masked before storage, at any depth.
     'mask' => ['password', 'passwd', 'pwd', 'secret', 'token', 'access_token', 'refresh_token',
                'authorization', 'cookie', 'set-cookie', 'api_key', 'apikey', 'x-api-key', 'pin', 'otp'],
+
+    // Blocks scanners and password guessing on the web pages. Ingest is not affected.
+    'guard' => [
+        'enabled'   => true,
+        'enforce'   => false,       // false = only write storage/guard/guard.log. Check it, then set true.
+        'allow_ips' => [],          // your own IPs or CIDRs, never blocked, e.g. ['203.0.113.10']
+        'behind_cf' => false,       // true if the site is proxied by Cloudflare
+
+        // Optional sync with your own CrowdSec server. Needs a cron job: php bin/guard.php sync
+        'crowdsec'    => false,
+        'cs_url'      => 'https://crowdsec.example.com',
+        'cs_key'      => '',        // cscli bouncers add ...
+        'cs_machine'  => '',        // cscli machines add ...
+        'cs_password' => '',
+    ],
 ];

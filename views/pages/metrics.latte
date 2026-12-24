@@ -1,11 +1,11 @@
 {layout '../partials/layout.latte'}
 {block title}Metrics{/block}
 {block content}
-{if !$client}
-  {include '../partials/empty.latte', title: 'No clients yet', text: 'Add a client on the Clients page first.'}
+{if !$source}
+  {include '../partials/empty.latte', title: 'No sources yet', text: 'Add a source on the Sources page first.'}
 {else}
 <form class="bar" method="get" action="/metrics" x-data="autoForm" x-on:change="submit">
-  {include '../partials/select.latte', label: 'Client', name: 'client', selected: $client['id'], options: array_column($clients, 'name', 'id')}
+  {include '../partials/select.latte', label: 'Source', name: 'source', selected: $source['id'], options: array_column($sources, 'name', 'id')}
   {include '../partials/select.latte', label: 'Time', name: 'range', selected: $range->preset, options: array_combine($presets, array_map(fn($p) => "Last $p", $presets))}
   <noscript><button>Show</button></noscript>
 </form>
