@@ -7,6 +7,22 @@ PushMyLog uses [ZeroVer](https://0ver.org): `0.MINOR.PATCH`, and the major versi
 
 The number lives in `app/Version.php`.
 
+## 0.3.0 - 2026-12-24
+
+### Added
+- Each source has a log type: nginx, Apache, syslog, Docker / Podman, or other. Only the parsers for that type run.
+- Docker and Podman parser: json-file, k8s-file, journald, `docker logs -t`, compose, and the records Vector, Fluent Bit and Fluentd make.
+- Guard for the web pages: scores scanners, attack strings, floods and failed logins. It only logs until `enforce` is true. CrowdSec sync is included and off by default.
+
+### Changed
+- "Client" is now called "source" everywhere in the UI and docs.
+- **Upgrade:** retention is at most 7 days, for logs, volume counts and metrics. A higher value in `config.php` counts as 7, and older data is deleted right after the upgrade.
+- **Upgrade:** log detection by URL is gone. Existing sources keep detecting until you pick a type on the Sources page.
+- Send logs to `/ingest`. The older URLs such as `/ingest/vector` still work.
+- Old data is removed with the first request of each day, so the cron job is optional.
+
+The database upgrades itself when you open the site or when the next log arrives. The old `sources/` folder can be deleted.
+
 ## 0.2.0 - 2026-12-24
 
 ### Added

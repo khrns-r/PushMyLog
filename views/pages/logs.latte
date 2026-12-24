@@ -1,12 +1,12 @@
 {layout '../partials/layout.latte'}
 {block title}Logs{/block}
 {block content}
-{if !$client}
-  {include '../partials/empty.latte', title: 'No clients yet', text: 'Add a client on the Clients page to get an API key, then point a log shipper at it.'}
+{if !$source}
+  {include '../partials/empty.latte', title: 'No sources yet', text: 'Add a source on the Sources page to get an API key, then point a log shipper at it.'}
 {else}
 <div x-data="queryBox" x-on:click="pick" x-on:zoom="zoom">
   <form class="bar" method="get" action="/" x-ref="form" hx-get="/" hx-target="#results" hx-push-url="true" hx-sync="this:replace">
-    {include '../partials/select.latte', label: 'Client', name: 'client', selected: $client['id'], options: array_column($clients, 'name', 'id'), onChange: 'submit'}
+    {include '../partials/select.latte', label: 'Source', name: 'source', selected: $source['id'], options: array_column($sources, 'name', 'id'), onChange: 'submit'}
     <label class="grow">Search
       <input name="q" type="search" value="{$q}" x-ref="q" maxlength="1000" spellcheck="false" autocapitalize="off" autocomplete="off" placeholder='level:>=warning app:nginx "timeout"'>
     </label>

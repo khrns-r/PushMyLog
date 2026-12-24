@@ -16,10 +16,7 @@ Run `sh bin/package.sh` to build a zip for your control panel. All PHP and brows
 4. **PHP:** choose 8.2 or newer for that subdomain in *MultiPHP Manager*.
 5. **Config:** copy `config.sample.php` to `config.php`. Set the URL, database and a random `setup_key` of at least 16 characters.
 6. **Setup:** open `https://logs.example.com/setup`, enter the key and choose your login. The page turns itself off afterwards.
-7. **Cron:** add a daily job. Without it, old logs are never removed:
-   `10 0 * * * php ~/pushmylog/bin/rotate.php`
-   Some hosts need a full PHP path, such as `/opt/cpanel/ea-php83/root/usr/bin/php`.
-8. **Client:** add one under *Clients* and copy its API key.
+7. **Source:** add one under *Sources*, choose its log type and copy its API key.
 
 ### DirectAdmin
 
@@ -27,7 +24,6 @@ DirectAdmin always serves `public_html`, so it has its own zip. Follow the steps
 
 - **Files:** extract `pushmylog-directadmin.zip` in `domains/logs.example.com/`, **not** inside `public_html`. Afterwards `app`, `vendor` and `config.sample.php` sit next to `public_html`. A 403 on every page means the files are one level too deep.
 - **HTTPS:** if `private_html` is a separate folder, choose *Use a symbolic link from private_html to public_html* in the domain settings.
-- **Cron:** `10 0 * * * php /home/USER/domains/logs.example.com/bin/rotate.php`
 
 ### Do not skip: the ModSecurity check
 
@@ -35,14 +31,14 @@ Log text often looks like an attack, and the common OWASP rules also reject gzip
 
 ```
 echo "[{\"message\":\"id=1' UNION SELECT password FROM users-- <script>alert(1)</script>\"}]" | gzip | \
-curl -i https://logs.example.com/ingest/generic -H "X-Api-Key: KEY" \
+curl -i https://logs.example.com/ingest -H "X-Api-Key: KEY" \
   -H "Content-Type: application/json" -H "Content-Encoding: gzip" --data-binary @-
 ```
 
 You want `200` and `"stored":1`. For 403 or 400, ask your host for this exemption:
 
 ```
-SecRule REQUEST_URI "@beginsWith /ingest/" "id:1000100,phase:1,pass,nolog,ctl:ruleEngine=Off"
+SecRule REQUEST_URI "@rx ^/ingest(?:[/?]|$)" "id:1000100,phase:1,pass,nolog,ctl:ruleEngine=Off"
 ```
 
 or turn ModSecurity off for this subdomain only, in your panel's *ModSecurity* page. With it on, searches containing attack text can also be blocked in the UI.
@@ -52,15 +48,16 @@ or turn ModSecurity off for this subdomain only, in your panel's *ModSecurity* p
 Ready-made configs are in `shippers/`. Or use curl:
 
 ```
-curl https://logs.example.com/ingest/generic -H "X-Api-Key: KEY" \
+curl https://logs.example.com/ingest -H "X-Api-Key: KEY" \
   -H "Content-Type: application/json" -d '{"level":"error","app":"backup","message":"disk full"}'
 
-some-command 2>&1 | curl "https://logs.example.com/ingest/generic?app=backup&host=vm1" \
+some-command 2>&1 | curl "https://logs.example.com/ingest?app=backup&host=vm1" \
   -H "X-Api-Key: KEY" -H "Content-Type: text/plain" --data-binary @-
 ```
 
 - Bodies can be a JSON array, one JSON object per line, a single object or plain text, with or without gzip.
-- `/ingest/{source}`: `generic`, `vector`, `fluentbit`, `fluentd`, `nginx`, `apache`, `syslog`. To support another, add a file to `sources/`.
+- One API key belongs to one source, and one source has one log type. A server with nginx and Docker needs two sources.
+- Older URLs such as `/ingest/vector` still work and do the same as `/ingest`.
 - `/ingest/metrics` stores each numeric field as a time series. `?only=a,b` limits which.
 - Send a stable `event_id`, or a file and offset, so retries are never stored twice. Lines without a timestamp of their own can be doubled by a retry.
 - Keep batches under 2 MB and 5,000 events.
@@ -68,14 +65,16 @@ some-command 2>&1 | curl "https://logs.example.com/ingest/generic?app=backup&hos
 | Reply | Meaning |
 |---|---|
 | 200 | Stored |
-| 401 | Wrong key, or client paused |
+| 401 | Wrong key, or source paused |
 | 413 | Batch too large. Not retried, so lower the batch size |
 | 429 | Daily quota reached |
 | 503 | Database busy. Shippers retry |
 
 ## Built-in parsing
 
-Send raw lines from any source and these are recognised automatically. The shipper needs no parser.
+Choose the log type when you add a source, then send raw lines. The shipper needs no parser.
+
+**Types:** nginx, Apache, syslog, Docker / Podman, and other. "Other" stores JSON fields and text as they are.
 
 | Format | Fields you get |
 |---|---|
@@ -83,13 +82,15 @@ Send raw lines from any source and these are recognised automatically. The shipp
 | nginx error | `client_ip` `vhost` `method` `path` `upstream` `http_host` `pid` `connection` |
 | Apache 2.4 error | `client_ip` `module` `code` (AH number) `pid` `referer` |
 | Syslog RFC 5424 and RFC 3164, from the network or from files | `facility` `pid` `msgid` and any structured data; host and app come from the line |
+| Docker and Podman: json-file, k8s-file, journald, `docker logs -t`, compose, and shipper records | `container` `container_id` `image` `stream`, plus the fields of an nginx, Apache or JSON line inside |
 | Access logs already split by Vector, Fluent Bit, Fluentd or an nginx JSON format | the same names as raw access logs |
 
-- `format` says what was recognised: `format:access`, `format:nginx_error`, `format:apache_error`, `format:syslog`.
+- `format` says what was recognised: `format:access`, `format:nginx_error`, `format:apache_error`, `format:syslog`, `format:container`.
 - Access logs get a level from the status: 5xx is error, 4xx is warning, the rest info. The message becomes `GET /cart 502`.
 - Masked names such as `token` are also hidden in URLs: `/x?token=***`.
 - Lines that do not fit are stored unchanged. Custom `log_format` layouts need nginx JSON logging or a parser in the shipper.
 - **Time zones:** access logs state theirs. nginx error, Apache error and classic syslog lines do not. If a server's zone differs from `log_timezone` in the config, add `?tz=UTC` to its ingest URL, or its logs show up hours off.
+- Container lines use the engine's own time, which states its zone. Its level comes from the text, because stderr does not always mean an error.
 - PHP hosting cannot listen for syslog on port 514. Use Vector or rsyslog as the receiver; see `shippers/vector.yaml`.
 
 ## Search
@@ -110,11 +111,25 @@ app:sshd "Failed password" | count by host
 
 Put text containing a colon in quotes: `"localhost:8080"`.
 
+## Guard
+
+The guard watches the web pages, not ingest. It gives points for scanner paths such as `/wp-login.php`, attack strings in URLs, more than 120 page requests a minute, and failed logins. At 100 points it bans the address for an hour, and longer each time.
+
+**It starts in log-only mode.** After a few days, look at `storage/guard/guard.log`. If nobody real is in it, add your own address to `allow_ips` and set `enforce` to `true` in `config.php`. Locked yourself out? Delete `storage/guard/guard2.sqlite` with the file manager.
+
+It needs the `pdo_sqlite` extension. Without it the site works and the Sources page says the guard is not running.
+
+**CrowdSec is optional and off.** To share bans both ways with your own CrowdSec server, fill in the `cs_` settings, set `crowdsec` to `true`, and add a cron job for every minute: `php bin/guard.php sync`. Check it with `php bin/guard.php status`.
+
+## Retention
+
+Everything is kept for 7 days at most. Set `retention_days` lower to use less space. Old data goes with the first request of each day; run `php bin/rotate.php` from cron only if the site can go days without a visit or a log.
+
 ## Security notes
 
-- Every log read is bound to one client in `LogReader`. All typed values are bound parameters.
+- Every log read is bound to one source in `LogReader`. All typed values are bound parameters.
 - Values under the `mask` keys in the config are replaced by `***`. **Secrets inside the message text are not detected**; strip those in the shipper.
-- API keys are stored as SHA-256 hashes. There is one kind of user: an admin who sees every client.
+- API keys are stored as SHA-256 hashes. There is one kind of user: an admin who sees every source.
 - Reset a password: `php bin/install.php USERNAME`
 
 ## Versions
@@ -134,7 +149,8 @@ The tests **drop all PushMyLog tables** in that database, so they only run if it
 ```
 app/Ingest   decode, parse, normalize        app/Query   search text to SQL
 app/Store    tables, reads, writes          app/Web     login and pages
-sources/     field names per shipper        views/      Latte pages and partials
+app/Guard.php  bans for the web pages
+views/       Latte pages and partials
 public/      the only web-visible folder: index.php, app.css, app.js, vendor/
 ```
 

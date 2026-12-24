@@ -27,7 +27,7 @@ pipeline:
       host: logs.example.com
       port: 443
       tls: on
-      uri: /ingest/fluentbit?tz=Asia/Jakarta
+      uri: /ingest?tz=Asia/Jakarta
       format: json
       json_date_key: ts
       json_date_format: iso8601

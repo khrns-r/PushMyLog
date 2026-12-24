@@ -1,21 +1,22 @@
 <?php
 namespace PushMyLog\Store;
 
-final class Clients
+/** A source is one kind of log with its own keys. The table is still called "clients", its name before 0.3.0. */
+final class Sources
 {
     /** Values of clients.active */
     private const PAUSED = 0;
     private const ACTIVE = 1;
     private const DELETING = 2;
 
-    /** Tables with a client_id. The client row itself goes last. */
+    /** Tables with a client_id. The source row itself goes last. */
     private const OWNED = ['api_keys', 'logs', 'rollup', 'samples', 'usage_daily'];
 
     public function __construct(private readonly Db $db)
     {
     }
 
-    /** Includes clients whose deletion is still running; those have deleting = true. */
+    /** Includes sources whose deletion is still running; those have deleting = true. */
     public function all(): array
     {
         $keys = [];
@@ -29,34 +30,34 @@ final class Clients
             + $c + ['keys' => $keys[$c['id']] ?? []], $rows);
     }
 
-    /** @return ?array{id:int,daily_quota:int,used:int} */
+    /** @return ?array{id:int,type:string,daily_quota:int,used:int} */
     public function byKey(string $key): ?array
     {
-        return $this->db->all('SELECT c.id, c.daily_quota, COALESCE(u.n, 0) used
+        return $this->db->all('SELECT c.id, c.type, c.daily_quota, COALESCE(u.n, 0) used
             FROM api_keys k JOIN clients c ON c.id = k.client_id
             LEFT JOIN usage_daily u ON u.client_id = c.id AND u.day = ?
             WHERE k.key_hash = ? AND c.active = 1', [gmdate('Y-m-d'), hash('sha256', $key, true)])[0] ?? null;
     }
 
-    public function create(string $name, int $quota): int
+    public function create(string $name, string $type, int $quota): int
     {
-        $this->db->run('INSERT INTO clients (name, daily_quota) VALUES (?, ?)', [$name, $quota]);
+        $this->db->run('INSERT INTO clients (name, type, daily_quota) VALUES (?, ?, ?)', [$name, $type, $quota]);
         return (int) $this->db->pdo()->lastInsertId();
     }
 
-    public function update(int $id, int $quota, bool $active): void
+    public function update(int $id, string $type, int $quota, bool $active): void
     {
-        $this->db->run('UPDATE clients SET daily_quota = ?, active = ? WHERE id = ? AND active <> ?',
-            [$quota, $active ? self::ACTIVE : self::PAUSED, $id, self::DELETING]);
+        $this->db->run('UPDATE clients SET type = ?, daily_quota = ?, active = ? WHERE id = ? AND active <> ?',
+            [$type, $quota, $active ? self::ACTIVE : self::PAUSED, $id, self::DELETING]);
     }
 
     /** The full key is returned once and only its hash is stored. */
-    public function addKey(int $clientId): string
+    public function addKey(int $sourceId): string
     {
         $key = 'pml_' . bin2hex(random_bytes(20));
         $this->db->run('INSERT INTO api_keys (client_id, key_hash, hint, created_at)
             SELECT id, ?, ?, ? FROM clients WHERE id = ? AND active <> ?',
-            [hash('sha256', $key, true), substr($key, -4), time(), $clientId, self::DELETING]);
+            [hash('sha256', $key, true), substr($key, -4), time(), $sourceId, self::DELETING]);
         return $key;
     }
 
@@ -66,8 +67,8 @@ final class Clients
     }
 
     /**
-     * Stops the client at once, then removes its data in batches for up to $seconds.
-     * A large client may need another call; the daily cron job finishes what is left.
+     * Stops the source at once, then removes its data in batches for up to $seconds.
+     * A large source may need another call; the daily cleanup finishes what is left.
      *
      * @return bool true when nothing is left
      */
@@ -87,7 +88,7 @@ final class Clients
         return true;
     }
 
-    /** @return int clients fully removed */
+    /** @return int sources fully removed */
     public function finishDeleting(int $seconds): int
     {
         $done = 0;

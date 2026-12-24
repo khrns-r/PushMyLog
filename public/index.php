@@ -1,8 +1,9 @@
 <?php
 use flight\Engine;
+use PushMyLog\Guard;
 use PushMyLog\HttpError;
 use PushMyLog\Ingest\IngestController;
-use PushMyLog\Store\Clients;
+use PushMyLog\Store\Sources;
 use PushMyLog\Store\Db;
 use PushMyLog\Store\Schema;
 use PushMyLog\Web\Auth;
@@ -12,6 +13,24 @@ use PushMyLog\Web\View;
 $config = require __DIR__ . '/../app/bootstrap.php';
 $db = new Db($config['db']);
 flight\net\Request::$allowMethodOverride = false;
+
+// Shippers prove themselves with a key, and a blocked batch would be a lost batch, so the guard skips them.
+$machine = preg_match('~^/(ingest|health)(/|\?|$)~i', $_SERVER['REQUEST_URI'] ?? '') === 1;
+if (!$machine) {
+    Guard::run($config['guard']);
+}
+
+// Daily cleanup, after the visitor has the answer.
+$cleanup = fn() => register_shutdown_function(function () use ($db, $config) {
+    try {
+        session_status() === PHP_SESSION_ACTIVE && session_write_close();
+        function_exists('fastcgi_finish_request') ? fastcgi_finish_request()
+            : (function_exists('litespeed_finish_request') && litespeed_finish_request());
+        (new Schema($db, $config))->rotateIfDue();
+    } catch (Throwable $e) {
+        error_log('PushMyLog cleanup: ' . $e->getMessage());
+    }
+});
 
 $app = new Engine();
 $app->set('flight.base_url', '/');
@@ -36,9 +55,12 @@ $app->map('error', function (Throwable $e) use ($app) {
 $app->map('notFound', fn() => throw new HttpError(404, 'Page not found.'));
 
 // --- machine endpoints: no session, no cookies
-$app->route('POST /ingest/@source', function (string $source) use ($app, $db, $config) {
-    $app->json((new IngestController($db, $config))->handle($source, $app->request()->getBody(), $_SERVER, $_GET));
-});
+$ingest = function (string $path = '') use ($app, $db, $config, $cleanup) {
+    $app->json((new IngestController($db, $config))->handle($path, $app->request()->getBody(), $_SERVER, $_GET));
+    $cleanup();
+};
+$app->route('POST /ingest', fn() => $ingest());
+$app->route('POST /ingest/@path', $ingest);
 $app->route('GET /health', function () use ($app, $db, $config) {
     try {
         $status = (new Schema($db, $config))->warnings() ? 'warning' : 'ok';
@@ -50,7 +72,7 @@ $app->route('GET /health', function () use ($app, $db, $config) {
 
 // --- pages
 $auth = new Auth($db, str_starts_with($config['url'], 'https://'));
-$pages = function () use ($app, $db, $config, $auth): Pages {
+$pages = function () use ($app, $db, $config, $auth, $cleanup): Pages {
     foreach (['Content-Security-Policy' => "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
               'X-Content-Type-Options' => 'nosniff', 'Referrer-Policy' => 'no-referrer', 'Cache-Control' => 'no-store'] as $k => $v) {
         header("$k: $v");
@@ -64,17 +86,21 @@ $pages = function () use ($app, $db, $config, $auth): Pages {
         $app->redirect('/login');
         exit;
     }
+    if ($auth->user() !== null) {
+        (new Schema($db, $config))->upgradeIfNeeded();
+        $cleanup();
+    }
     if ($app->request()->method === 'POST') {
         $auth->checkCsrf($_POST['csrf'] ?? null);
     }
     $view = new View(['user' => $auth->user(), 'csrf' => $auth->csrf(), 'path' => $path, 'tz' => $config['timezone']], $config['timezone']);
-    return new Pages($app, $db, $config, $auth, $view, new Clients($db));
+    return new Pages($app, $db, $config, $auth, $view, new Sources($db));
 };
 foreach ([
     'GET /' => 'logs', 'GET /logs/@ts:[0-9]+/@id:[0-9A-Fa-f]{32}' => 'log', 'GET /metrics' => 'metrics',
-    'GET /clients' => 'clients', 'POST /clients' => 'createClient', 'POST /clients/@id:[0-9]+' => 'updateClient',
-    'POST /clients/@id:[0-9]+/delete' => 'deleteClient',
-    'POST /clients/@id:[0-9]+/keys' => 'addKey', 'POST /keys/@id:[0-9]+/revoke' => 'revokeKey',
+    'GET /sources' => 'sources', 'POST /sources' => 'createSource', 'POST /sources/@id:[0-9]+' => 'updateSource',
+    'POST /sources/@id:[0-9]+/delete' => 'deleteSource',
+    'POST /sources/@id:[0-9]+/keys' => 'addKey', 'POST /keys/@id:[0-9]+/revoke' => 'revokeKey',
     'GET /login' => 'loginForm', 'POST /login' => 'login', 'POST /logout' => 'logout',
     'GET /setup' => 'setupForm', 'POST /setup' => 'setup',
 ] as $route => $method) {

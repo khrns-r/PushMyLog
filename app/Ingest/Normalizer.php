@@ -10,47 +10,43 @@ final class Normalizer
     private const ATTRS_BYTES = 65535;
     private const JSON = JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE | JSON_PARTIAL_OUTPUT_ON_ERROR;
 
-    private array $map;
+    /** Field names to look for, first match wins. Dots reach into nested objects. */
+    private const MAP = [
+        'ts' => ['ts', 'timestamp', '@timestamp', 'time', 'datetime', 'date', '_SOURCE_REALTIME_TIMESTAMP', '__REALTIME_TIMESTAMP'],
+        'level' => ['level', 'severity', 'lvl', 'loglevel', 'log_level', 'level_name', 'PRIORITY', 'priority', 'pri'],
+        'message' => ['message', 'msg', 'log', 'MESSAGE', 'text', 'event.original'],
+        'host' => ['host', 'hostname', '_HOSTNAME', 'host.name', 'node'],
+        'app' => ['app', 'service', 'application', 'program', 'ident', 'appname', 'SYSLOG_IDENTIFIER', '_SYSTEMD_UNIT',
+                  'service.name', 'container_name', 'kubernetes.container_name', 'channel', 'tag'],
+    ];
+
     private array $mask;
     private array $seen = [];
     private LineParser $lines;
-    private string $sourceApp;
 
-    public function __construct(string $source, private readonly array $config, private readonly array $defaults, private readonly int $nowMs)
+    /** @param string $type one of SourceType */
+    public function __construct(private readonly string $type, private readonly array $config, private readonly array $defaults, private readonly int $nowMs)
     {
-        $dir = dirname(__DIR__, 2) . '/sources/';
-        $this->map = require $dir . 'generic.php';
-        $this->sourceApp = '';
-        if ($source !== 'generic') {
-            $extra = require $dir . "$source.php";
-            $this->sourceApp = $extra['default_app'] ?? '';
-            unset($extra['default_app']);
-            foreach ($extra as $field => $names) {
-                $this->map[$field] = array_unique([...$names, ...$this->map[$field]]);
-            }
-        }
         $names = array_map('strtolower', $config['mask']);
         $this->mask = array_flip($names);
         // nginx error, Apache error and classic syslog times have no zone, so it has to be told.
         $this->lines = new LineParser(self::zone($defaults['tz'] ?? '') ?? self::zone($config['log_timezone'] ?? '') ?? new \DateTimeZone($config['timezone']), $nowMs, $names);
     }
 
-    public static function knows(string $source): bool
-    {
-        return preg_match('/^[a-z]+$/', $source) && is_file(dirname(__DIR__, 2) . "/sources/$source.php");
-    }
-
     public function log(array $r): array
     {
         $id = $this->eventId($r);
         unset($r['event_id']);
+        if ($this->type === 'docker') {
+            $r = ContainerParser::unwrap($r);
+        }
         $rawTs = $this->take($r, 'ts');
         $level = Level::parse($this->take($r, 'level', fn($v) => Level::parse($v) !== null));
         $message = $this->take($r, 'message', fn($v) => $v !== '' && $v !== []);
 
         // Raw nginx, Apache and syslog lines, or access logs already split by the shipper.
-        $line = is_string($message) ? $this->lines->parse($message) : null;
-        if ($message === null && ($line = $this->lines->fromFields($r))) {
+        $line = is_string($message) ? $this->lines->parse($message, $this->type) : null;
+        if ($message === null && $this->type !== 'other' && ($line = $this->lines->fromFields($r))) {
             $r = [];
             if (!isset($line['attrs']['client_ip']) && filter_var($line['attrs']['host'] ?? '', FILTER_VALIDATE_IP)) {
                 $line['attrs']['client_ip'] = $line['attrs']['host']; // the stock "apache" parsers call it host
@@ -63,6 +59,9 @@ final class Normalizer
             $r['pid'] = $r['procid'];
             unset($r['procid']);
         }
+        if ($this->type === 'docker' && $rawTs !== null) {
+            unset($line['ts']); // the container engine states a time zone, an nginx error line inside does not
+        }
         [$ts, $trusted] = $this->time($line['ts'] ?? $rawTs);
         if (!$trusted && isset($line['ts'])) {
             [$ts, $trusted] = $this->time($rawTs);
@@ -71,11 +70,14 @@ final class Normalizer
             $r['ts_original'] = $rawTs;
         }
         $host = ($line['host'] ?? '') ?: $this->scalar($this->take($r, 'host')) ?: $this->defaults['host'];
-        $app = $this->scalar($this->take($r, 'app')) ?: ($line['app'] ?? '') ?: $this->defaults['app'] ?: $this->appFromFile($r['file'] ?? null) ?: $this->sourceApp;
+        $app = $this->scalar($this->take($r, 'app')) ?: ($line['app'] ?? '') ?: $this->defaults['app'] ?: $this->appFromFile($r['file'] ?? null) ?: (in_array($this->type, ['nginx', 'apache'], true) ? $this->type : '');
         if ($line) {
             $message = $line['message'];
             $level ??= $line['level'];
             $r += $line['attrs'];
+        }
+        if ($this->type === 'docker') {
+            $r += ['format' => 'container']; // unless the line inside had a format of its own
         }
         $r = $this->redact($r);
 
@@ -159,7 +161,7 @@ final class Normalizer
     /** Removes and returns the first mapped field that exists (and passes $ok). */
     private function take(array &$r, string $field, ?callable $ok = null): mixed
     {
-        foreach ($this->map[$field] as $name) {
+        foreach (self::MAP[$field] as $name) {
             $path = array_key_exists($name, $r) ? [$name] : explode('.', $name);
             $ref = &$r;
             foreach (array_slice($path, 0, -1) as $p) {

@@ -1,45 +1,68 @@
-# Tested with Vector 0.64 and real nginx, Apache and rsyslog output.
-# Put the API key alone in /etc/vector/secrets/pushmylog (chmod 600).
-# Vector no longer expands ${VARS} in this file unless you start it with a special flag.
+# Tested with Vector 0.64. Each source in PushMyLog has its own API key and log type, so each has its own sink here.
+# Delete the parts you do not need: the source, the transform and the sink with that name.
 #
-# No parsing is needed here: PushMyLog recognises nginx, Apache and syslog lines itself.
+# Put every key alone in its own file, chmod 600:  /etc/vector/secrets/nginx, .../apache, .../syslog, .../docker
+# No parsing is needed here. PushMyLog does it.
 data_dir: /var/lib/vector
 
 secret:
   keys: { type: directory, path: /etc/vector/secrets }
 
 sources:
-  # Remove the paths you do not have.
-  files:
-    type: file
-    read_from: end
-    include:
-      - /var/log/nginx/*.log
-      - /var/log/apache2/*.log
-      - /var/log/httpd/*_log
-      - /var/log/syslog
-      - /var/log/messages
-      - /var/log/auth.log
-  # Receives syslog from routers, firewalls and other servers. Keep it on a private network.
-  # network_syslog: { type: syslog, mode: udp, address: 10.0.0.1:5514 }
+  nginx: { type: file, read_from: end, include: [/var/log/nginx/*.log] }
+  apache: { type: file, read_from: end, include: [/var/log/apache2/*.log, /var/log/httpd/*_log] }
+  syslog: { type: file, read_from: end, include: [/var/log/syslog, /var/log/messages, /var/log/auth.log] }
+  docker: { type: docker_logs }
+  # Podman, as root:   docker: { type: docker_logs, docker_host: "unix:///run/podman/podman.sock" }
+  # Or its log files:  docker: { type: file, include: ["/var/lib/containers/storage/overlay-containers/*/userdata/ctr.log"] }
+  # Syslog from routers and other servers, on a private network only:
+  #                    syslog: { type: syslog, mode: udp, address: "10.0.0.1:5514" }
 
 transforms:
-  add_id:
-    type: remap
-    inputs: [files]            # add network_syslog here if you use it
-    source: .event_id = uuid_v7()
+  nginx_id: { type: remap, inputs: [nginx], source: .event_id = uuid_v7() }
+  apache_id: { type: remap, inputs: [apache], source: .event_id = uuid_v7() }
+  syslog_id: { type: remap, inputs: [syslog], source: .event_id = uuid_v7() }
+  docker_id: { type: remap, inputs: [docker], source: .event_id = uuid_v7() }
 
+# ?tz= is this server's time zone. nginx error, Apache error and classic syslog lines do not state one.
 sinks:
-  pushmylog:
+  to_nginx:
     type: http
-    inputs: [add_id]
-    # ?tz= is the time zone of this server. nginx error, Apache error and classic syslog lines do not state one.
-    uri: https://logs.example.com/ingest/vector?tz=Asia/Jakarta
+    inputs: [nginx_id]
+    uri: https://logs.example.com/ingest?tz=Asia/Jakarta
     compression: gzip
     encoding: { codec: json }
     framing: { method: newline_delimited }
     batch: { max_events: 500, max_bytes: 1000000, timeout_secs: 10 }
-    buffer: { type: disk, max_size: 536870912, when_full: block }
-    request:
-      concurrency: 1
-      headers: { X-Api-Key: "SECRET[keys.pushmylog]" }
+    buffer: { type: disk, max_size: 268435488, when_full: block }
+    request: { concurrency: 1, headers: { X-Api-Key: "SECRET[keys.nginx]" } }
+  to_apache:
+    type: http
+    inputs: [apache_id]
+    uri: https://logs.example.com/ingest?tz=Asia/Jakarta
+    compression: gzip
+    encoding: { codec: json }
+    framing: { method: newline_delimited }
+    batch: { max_events: 500, max_bytes: 1000000, timeout_secs: 10 }
+    buffer: { type: disk, max_size: 268435488, when_full: block }
+    request: { concurrency: 1, headers: { X-Api-Key: "SECRET[keys.apache]" } }
+  to_syslog:
+    type: http
+    inputs: [syslog_id]
+    uri: https://logs.example.com/ingest?tz=Asia/Jakarta
+    compression: gzip
+    encoding: { codec: json }
+    framing: { method: newline_delimited }
+    batch: { max_events: 500, max_bytes: 1000000, timeout_secs: 10 }
+    buffer: { type: disk, max_size: 268435488, when_full: block }
+    request: { concurrency: 1, headers: { X-Api-Key: "SECRET[keys.syslog]" } }
+  to_docker:
+    type: http
+    inputs: [docker_id]
+    uri: https://logs.example.com/ingest
+    compression: gzip
+    encoding: { codec: json }
+    framing: { method: newline_delimited }
+    batch: { max_events: 500, max_bytes: 1000000, timeout_secs: 10 }
+    buffer: { type: disk, max_size: 268435488, when_full: block }
+    request: { concurrency: 1, headers: { X-Api-Key: "SECRET[keys.docker]" } }

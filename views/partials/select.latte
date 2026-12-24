@@ -1,6 +1,6 @@
-{* label, name, options (value => text), selected *}
+{* label, name, options (value => text), selected, onChange?, required? *}
 <label>{$label}
-  <select name="{$name}"{if isset($onChange)} x-on:change="{$onChange}"{/if}>
+  <select name="{$name}"{if isset($onChange)} x-on:change="{$onChange}"{/if}{if $required ?? false} required{/if}>
     {foreach $options as $v => $text}<option value="{$v}" selected={(string) $v === (string) $selected}>{$text}</option>{/foreach}
   </select>
 </label>

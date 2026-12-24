@@ -9,6 +9,15 @@ use PushMyLog\Level;
  */
 final class LineParser
 {
+    /** Which patterns to try, by source type. "web" is for lines inside syslog. */
+    private const FORMATS = [
+        'nginx' => ['access', 'nginxError'],
+        'apache' => ['access', 'apacheError'],
+        'syslog' => ['syslog5424', 'syslog3164'],
+        'docker' => ['access', 'nginxError', 'apacheError'],
+        'web' => ['access', 'nginxError', 'apacheError'],
+        'auto' => ['access', 'nginxError', 'apacheError', 'syslog5424', 'syslog3164'],
+    ];
     private const Q = '"((?:[^"\\\\]|\\\\.)*+)"'; // quoted, with escapes
     private const FACILITIES = ['kern', 'user', 'mail', 'daemon', 'auth', 'syslog', 'lpr', 'news', 'uucp', 'cron', 'authpriv', 'ftp',
         'ntp', 'audit', 'alert', 'clock', 'local0', 'local1', 'local2', 'local3', 'local4', 'local5', 'local6', 'local7'];
@@ -31,11 +40,15 @@ final class LineParser
     }
 
     /** @return ?array{ts:?int,level:?int,host:string,app:string,message:string,attrs:array} */
-    public function parse(string $line, bool $inner = false): ?array
+    public function parse(string $line, string $type): ?array
     {
         $line = rtrim($line, "\r\n");
-        return $this->access($line) ?? $this->nginxError($line) ?? $this->apacheError($line)
-            ?? ($inner ? null : $this->syslog5424($line) ?? $this->syslog3164($line));
+        foreach (self::FORMATS[$type] ?? [] as $format) {
+            if ($found = $this->$format($line)) {
+                return $found;
+            }
+        }
+        return null;
     }
 
     /** For records that a shipper already split into fields. Null if it is not an access log. */
@@ -180,7 +193,7 @@ final class LineParser
     {
         $level = $pri === null ? null : $pri & 7;
         $a = ['format' => 'syslog', 'facility' => $pri === null ? '' : self::FACILITIES[$pri >> 3], 'pid' => ctype_digit($pid) ? (int) $pid : $pid] + $a;
-        if ($in = $this->parse($text, true)) { // nginx and Apache can log through syslog
+        if ($in = $this->parse($text, 'web')) { // nginx and Apache can log through syslog
             [$ts, $level, $text] = [$in['ts'] ?? $ts, $in['level'] ?? $level, $in['message']];
             $a = $in['attrs'] + $a;
         }

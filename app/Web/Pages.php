@@ -2,13 +2,15 @@
 namespace PushMyLog\Web;
 
 use flight\Engine;
+use PushMyLog\Guard;
 use PushMyLog\HttpError;
 use PushMyLog\Query\Query;
 use PushMyLog\Query\QueryError;
-use PushMyLog\Store\Clients;
+use PushMyLog\Store\Sources;
 use PushMyLog\Store\Db;
 use PushMyLog\Store\LogReader;
 use PushMyLog\Store\Schema;
+use PushMyLog\SourceType;
 
 use const PushMyLog\VERSION;
 
@@ -20,7 +22,7 @@ final class Pages
         private readonly array $config,
         private readonly Auth $auth,
         private readonly View $view,
-        private readonly Clients $clients,
+        private readonly Sources $sources,
     ) {
     }
 
@@ -29,20 +31,20 @@ final class Pages
     {
         $get = $this->app->request()->query;
         $range = TimeRange::read($get, $this->config['retention_days'] + 1);
-        [$list, $client] = $this->client($get);
+        [$list, $source] = $this->source($get);
         $text = is_string($get['q']) ? $get['q'] : '';
         $data = [
-            'clients' => $list, 'client' => $client, 'q' => $text, 'range' => $range,
+            'sources' => $list, 'source' => $source, 'q' => $text, 'range' => $range,
             'presets' => TimeRange::presets($this->config['retention_days']),
             'error' => null, 'query' => null, 'page' => null, 'table' => [], 'chart' => null, 'more' => false,
         ];
 
-        if ($client) {
+        if ($source) {
             session_write_close(); // do not block other tabs while searching
             $this->db->limitQueries($this->config['limits']['query_seconds']);
             try {
                 $q = $data['query'] = Query::parse($text);
-                $read = new LogReader($this->db, (int) $client['id']);
+                $read = new LogReader($this->db, (int) $source['id']);
                 if ($q->kind === 'rows') {
                     $before = preg_match('/^(\d{1,16})-([0-9A-F]{32})$/i', (string) $get['before'], $m) ? [(int) $m[1], $m[2]] : null;
                     $data['page'] = $read->rows($q, $range->from, $range->to, $before);
@@ -72,8 +74,8 @@ final class Pages
 
     public function log(string $ts, string $id): void
     {
-        [, $client] = $this->client($this->app->request()->query);
-        $row = $client ? (new LogReader($this->db, (int) $client['id']))->one((int) $ts, $id) : null;
+        [, $source] = $this->source($this->app->request()->query);
+        $row = $source ? (new LogReader($this->db, (int) $source['id']))->one((int) $ts, $id) : null;
         if (!$row) {
             throw new HttpError(404, 'That log is no longer stored.');
         }
@@ -84,69 +86,69 @@ final class Pages
     public function metrics(): void
     {
         $get = $this->app->request()->query;
-        $range = TimeRange::read($get, $this->config['metrics_days'] + 1);
-        [$list, $client] = $this->client($get);
+        $range = TimeRange::read($get, $this->config['retention_days'] + 1);
+        [$list, $source] = $this->source($get);
         $this->show('pages/metrics', [
-            'clients' => $list, 'client' => $client, 'range' => $range,
-            'presets' => TimeRange::presets($this->config['metrics_days']),
-            'charts' => $client ? (new LogReader($this->db, (int) $client['id']))->metrics($range->from, $range->to) : [],
+            'sources' => $list, 'source' => $source, 'range' => $range,
+            'presets' => TimeRange::presets($this->config['retention_days']),
+            'charts' => $source ? (new LogReader($this->db, (int) $source['id']))->metrics($range->from, $range->to) : [],
         ]);
     }
 
-    public function clients(?string $newKey = null, ?int $newKeyFor = null): void
+    public function sources(?string $newKey = null, ?int $newKeyFor = null): void
     {
-        $this->show('pages/clients', [
-            'list' => $this->clients->all(), 'newKey' => $newKey, 'newKeyFor' => $newKeyFor,
+        $this->show('pages/sources', [
+            'list' => $this->sources->all(), 'newKey' => $newKey, 'newKeyFor' => $newKeyFor,
             'url' => rtrim($this->config['url'], '/'), 'retention' => $this->config['retention_days'],
-            'version' => VERSION,
+            'version' => VERSION, 'types' => SourceType::options(), 'guard' => Guard::summary(),
             'warnings' => (new Schema($this->db, $this->config))->warnings(),
         ]);
     }
 
-    public function createClient(): void
+    public function createSource(): void
     {
         $name = trim($this->post('name'));
         if ($name === '' || mb_strlen($name) > 64) {
-            throw new HttpError(422, 'Give the client a name of up to 64 characters.');
+            throw new HttpError(422, 'Give the source a name of up to 64 characters.');
         }
         try {
-            $id = $this->clients->create($name, $this->quota());
+            $id = $this->sources->create($name, $this->type(), $this->quota());
         } catch (\PDOException $e) {
-            throw ($e->errorInfo[1] ?? 0) === 1062 ? new HttpError(409, 'A client with that name already exists.') : $e;
+            throw ($e->errorInfo[1] ?? 0) === 1062 ? new HttpError(409, 'A source with that name already exists.') : $e;
         }
-        $this->clients($this->clients->addKey($id), $id);
+        $this->sources($this->sources->addKey($id), $id);
     }
 
-    public function updateClient(string $id): void
+    public function updateSource(string $id): void
     {
-        $this->clients->update((int) $id, $this->quota(), $this->post('active') === '1');
-        $this->app->redirect('/clients');
+        $this->sources->update((int) $id, $this->type(true), $this->quota(), $this->post('active') === '1');
+        $this->app->redirect('/sources');
     }
 
     /** Asks for the name, because this removes logs for good. */
-    public function deleteClient(string $id): void
+    public function deleteSource(string $id): void
     {
-        $client = array_column($this->clients->all(), null, 'id')[(int) $id] ?? null;
-        if (!$client) {
-            throw new HttpError(404, 'That client no longer exists.');
+        $source = array_column($this->sources->all(), null, 'id')[(int) $id] ?? null;
+        if (!$source) {
+            throw new HttpError(404, 'That source no longer exists.');
         }
-        if (!$client['deleting'] && trim($this->post('confirm')) !== $client['name']) {
+        if (!$source['deleting'] && trim($this->post('confirm')) !== $source['name']) {
             throw new HttpError(422, 'The name does not match, so nothing was deleted.');
         }
         session_write_close();
-        $this->clients->delete((int) $id, 15);
-        $this->app->redirect('/clients');
+        $this->sources->delete((int) $id, 15);
+        $this->app->redirect('/sources');
     }
 
     public function addKey(string $id): void
     {
-        $this->clients($this->clients->addKey((int) $id), (int) $id);
+        $this->sources($this->sources->addKey((int) $id), (int) $id);
     }
 
     public function revokeKey(string $id): void
     {
-        $this->clients->revokeKey((int) $id);
-        $this->app->redirect('/clients');
+        $this->sources->revokeKey((int) $id);
+        $this->app->redirect('/sources');
     }
 
     public function loginForm(?string $error = null): void
@@ -157,9 +159,11 @@ final class Pages
     public function login(): void
     {
         if ($this->auth->login($this->post('name'), $this->post('password'), $_SERVER['REMOTE_ADDR'] ?? '')) {
+            Guard::reset();
             $this->app->redirect('/');
             return;
         }
+        Guard::event('login_fail', 20);
         $this->app->response()->status(401);
         $this->loginForm('Wrong user name or password.');
     }
@@ -182,6 +186,7 @@ final class Pages
         $this->setupOpen();
         $want = (string) $this->config['setup_key'];
         if (strlen($want) < 16 || !hash_equals($want, $this->post('setup_key'))) {
+            Guard::event('setup_fail', 20);
             sleep(1);
             throw new HttpError(403, 'Wrong setup key. It must match setup_key in config.php and be at least 16 characters.');
         }
@@ -205,12 +210,21 @@ final class Pages
         }
     }
 
-    /** @return array{array,?array} all clients, and the chosen one */
-    private function client(iterable|\ArrayAccess $get): array
+    /** @return array{array,?array} all sources, and the chosen one */
+    private function source(iterable|\ArrayAccess $get): array
     {
-        $list = array_values(array_filter($this->clients->all(), fn($c) => !$c['deleting']));
+        $list = array_values(array_filter($this->sources->all(), fn($c) => !$c['deleting']));
         $byId = array_column($list, null, 'id');
-        return [$list, $byId[(int) ($get['client'] ?? 0)] ?? $list[0] ?? null];
+        return [$list, $byId[(int) ($get['source'] ?? 0)] ?? $list[0] ?? null];
+    }
+
+    private function type(bool $existing = false): string
+    {
+        $type = $this->post('type');
+        if (!isset(SourceType::options($existing ? SourceType::AUTO : '')[$type])) {
+            throw new HttpError(422, 'Choose what kind of logs this source sends.');
+        }
+        return $type;
     }
 
     private function quota(): int

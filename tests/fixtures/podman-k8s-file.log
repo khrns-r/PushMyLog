@@ -1,0 +1,5 @@
+2026-12-24T02:48:30.500290276+00:00 stdout F 10.0.0.9 - - [24/Dec/2026:02:45:00 +0000] "GET /shop?token=abc HTTP/1.1" 503 12 "-" "curl/8"
+2026-12-24T02:48:30.500290276+00:00 stdout F {"level":"warn","time":"2026-12-24T02:45:00Z","msg":"cache miss","user":{"id":7}}
+2026-12-24T02:48:30.500290276+00:00 stdout F plain hello
+2026-12-24T02:48:30.500381737+00:00 stderr F 2026/12/24 02:45:00 [error] 7#7: *1 connect() failed, client: 10.0.0.9, server: _, request: "GET / HTTP/1.1", host: "x"
+2026-12-24T02:48:30.500381737+00:00 stderr F [31mERROR[0m payment failed

@@ -11,9 +11,9 @@ set_error_handler(function ($no, $msg, $file, $line) {
 use PushMyLog\{HttpError, Level};
 use PushMyLog\Ingest\{Decoder, IngestController, Normalizer};
 use PushMyLog\Query\{Query, QueryError};
-use PushMyLog\Store\{Clients, Db, LogReader, Schema};
+use PushMyLog\Store\{Sources, Db, LogReader, Schema};
 
-$config = require __DIR__ . '/../config.sample.php';
+$config = PushMyLog\Config::normalize(require __DIR__ . '/../config.sample.php');
 $config['db'] = ['dsn' => getenv('DB_DSN'), 'user' => getenv('DB_USER'), 'pass' => getenv('DB_PASS')];
 $db = new Db($config['db']);
 if (!str_ends_with((string) $db->value('SELECT DATABASE()'), '_test')) exit("Refusing to run: the database name must end in _test.\n");
@@ -35,17 +35,17 @@ function throws(string $name, string $class, callable $fn, ?int $status = null):
 $schema = new Schema($db, $config);
 $schema->install(); $schema->install();
 $p = $schema->partitions();
-ok('daily partitions exist', count($p) === 14 + 1 + 3 + 1, count($p));
+ok('daily partitions exist', count($p) === 7 + 3 + 1, count($p));
 ok('pmax is last', array_key_last($p) === 'pmax');
 same('no warnings after install', [], $schema->warnings());
 same('rotate twice adds nothing', count($p), (function () use ($schema) { $schema->rotate(); return count($schema->partitions()); })());
 
-// ---- clients
-$clients = new Clients($db);
-$a = $clients->create('alpha', 100000); $b = $clients->create('beta', 100000);
-$ka = $clients->addKey($a); $kb = $clients->addKey($b);
-same('key finds its client', $a, (int) $clients->byKey($ka)['id']);
-same('wrong key', null, $clients->byKey('pml_nope'));
+// ---- sources
+$sources = new Sources($db);
+$a = $sources->create('alpha', 'auto', 100000); $b = $sources->create('beta', 'auto', 100000);
+$ka = $sources->addKey($a); $kb = $sources->addKey($b);
+same('key finds its source', $a, (int) $sources->byKey($ka)['id']);
+same('wrong key', null, $sources->byKey('pml_nope'));
 ok('key is stored hashed', $db->value('SELECT COUNT(*) FROM api_keys WHERE key_hash = ?', [$ka]) == 0);
 
 $ingest = new IngestController($db, $config);
@@ -81,15 +81,16 @@ same('event_id wins', 1, $push($kb, json_encode([['ts' => $iso(5), 'event_id' =>
 
 // ---- rejections
 throws('no key', HttpError::class, fn() => $push('', '{}'), 401);
-throws('bad source', HttpError::class, fn() => $push($ka, '{}', '../config'), 404);
+throws('bad path', HttpError::class, fn() => $push($ka, '{}', '../config'), 404);
+same('short path', 1, $push($kb, '{"message":"short path"}', '')['stored']);
 throws('too big', HttpError::class, fn() => $push($ka, str_repeat('x', 2097153)), 413);
 throws('PHP dropped the body', HttpError::class, fn() => $push($ka, '', 'generic', ['CONTENT_LENGTH' => 99]), 413);
 throws('gzip bomb', HttpError::class, fn() => $push($ka, gzencode(str_repeat('0', 40_000_000))), 413);
 throws('cut gzip', HttpError::class, fn() => $push($ka, substr(gzencode($ndjson), 0, 60)), 400);
 throws('too many events', HttpError::class, fn() => $push($ka, str_repeat("{}\n", 5001)), 413);
-$clients->update($b, 1, true); throws('quota', HttpError::class, fn() => $push($kb, '{}'), 429);
-$clients->update($b, 100000, false); throws('disabled client', HttpError::class, fn() => $push($kb, '{}'), 401);
-$clients->update($b, 100000, true);
+$sources->update($b, 'auto', 1, true); throws('quota', HttpError::class, fn() => $push($kb, '{}'), 429);
+$sources->update($b, 'auto', 100000, false); throws('paused source', HttpError::class, fn() => $push($kb, '{}'), 401);
+$sources->update($b, 'auto', 100000, true);
 
 // ---- search
 same('field', ['upstream timeout 100%'], $find('level:error'));
@@ -143,7 +144,7 @@ ok('3000 random queries, no crash', $crash === null, $crash);
 
 // ---- tenant isolation
 foreach (['', 'level:info OR level:error', 'b', '1 OR 1', '-x'] as $q)
-    ok("alpha never sees beta: $q", !preg_grep('/^(b (one|two|pretty)|same|good)$/', $find($q)), $find($q));
+    ok("alpha never sees beta: $q", !preg_grep('/^(b (one|two|pretty)|same|good|short path)$/', $find($q)), $find($q));
 ok('beta sees its own', in_array('b one', $find('', $b), true));
 $row = (new LogReader($db, $a))->rows(Query::parse(''), $from, $to)['rows'][0];
 ok('one() works', (new LogReader($db, $a))->one((int) $row['ts'], $row['id']) !== null);
@@ -162,7 +163,7 @@ same('series from raw', 1, $sum($ra->series(Query::parse('timeout'), $from, $to)
 same('series filtered', 1, $sum($ra->series(Query::parse('level:error'), $from, $to)));
 $q = Query::parse('| timechart 10m by host'); $s = $ra->series($q, $from, $to, $q->by[0]);
 same('timechart step', 600, $s['step']); same('timechart total', 4, $sum($s));
-throws('too many points', QueryError::class, fn() => $ra->series(Query::parse('| timechart 1m'), $from - 86400000 * 20, $to));
+throws('too many points', QueryError::class, fn() => $ra->series(Query::parse('| timechart 1m'), $from - 86400000 * 5, $to));
 
 // ---- paging
 $many = ''; for ($i = 0; $i < 250; $i++) $many .= json_encode(['ts' => $now - 3600 + intdiv($i, 50), 'message' => "page $i"]) . "\n";
@@ -171,7 +172,7 @@ do { $r = $ra->rows(Query::parse('page'), $from, $to, $cur); foreach ($r['rows']
 same('paging returns each row once', [250, 250], [count($seen), count(array_unique($seen))]);
 
 // ---- normalizer details
-$nz = fn(array $r, string $src = 'generic', array $d = []) => (new Normalizer($src, $config, $d + ['host' => '', 'app' => ''], $now * 1000))->log($r);
+$nz = fn(array $r, string $src = 'generic', array $d = []) => (new Normalizer(['generic' => 'auto', 'fluentbit' => 'auto'][$src] ?? $src, $config, $d + ['host' => '', 'app' => ''], $now * 1000))->log($r);
 foreach (['iso' => $iso(60), 'sec' => $now - 60, 'float' => $now - 60 + 0.0, 'ms' => ($now - 60) * 1000, 'us string' => (string) (($now - 60) * 1000000), 'ns' => ($now - 60) * 1000000000,
           'nginx' => gmdate('d/M/Y:H:i:s O', $now - 60), 'offset' => (new DateTime('@' . ($now - 60)))->setTimezone(new DateTimeZone('Asia/Jakarta'))->format(DATE_ATOM),
           'nanos' => gmdate('Y-m-d\TH:i:s', $now - 60) . '.000000000Z'] as $k => $v) same("time $k", ($now - 60) * 1000, $nz(['ts' => $v, 'message' => 'x'])['ts']);
@@ -233,44 +234,102 @@ foreach (['just text', '2026-12-24 job done: ok', 'GET / 200', '<999>Dec 24 07:0
 $slow = microtime(true); foreach ([str_repeat('"\\', 16000), str_repeat('[a b="c"]', 3600), '<14>1 - - - - - ' . str_repeat('[a b="\\', 4000), '1.1.1.1 - ' . str_repeat('a ', 16000), $at('Y/m/d H:i:s') . ' [error] 1#1: ' . str_repeat(', client: 1.1.1.1, server: a', 1100)] as $x) $line($x);
 ok('hostile lines are fast', microtime(true) - $slow < 0.5, microtime(true) - $slow);
 
+// ---- the type decides which parsers run
+$acc = "10.0.0.1 - - [$t] \"GET / HTTP/1.1\" 200 5"; $ngx = $at('Y/m/d H:i:s') . ' [error] 1#1: boom'; $sys = $at('M d H:i:s') . ' h sshd[1]: hi';
+$apa = '[' . $at('D M d H:i:s Y') . '] [core:error] [pid 7] oops';
+foreach (['nginx' => [1, 1, 0, 0], 'apache' => [1, 0, 1, 0], 'syslog' => [0, 0, 0, 1], 'docker' => [1, 1, 1, 0], 'other' => [0, 0, 0, 0], 'auto' => [1, 1, 1, 1]] as $type => $hits)
+    foreach ([$acc, $ngx, $apa, $sys] as $i => $l) { $f = $line($l, [], $type)['attrs']['format'] ?? null; same("$type reads format $i", (bool) $hits[$i], $f !== null && $f !== 'container'); }
+same('other keeps fields', 'GET', $line('hi', ['method' => 'GET', 'path' => '/', 'status' => 200], 'other')['attrs']['method']);
+
+// ---- Docker and Podman
+$pod = array_map(fn($l) => $line($l, ['file' => '/var/lib/containers/storage/overlay-containers/' . str_repeat('ab12', 16) . '/userdata/ctr.log', 'host' => 'vm1'], 'docker'), file(__DIR__ . '/fixtures/podman-k8s-file.log')); // made by Podman 4.9
+$podTs = (int) (new DateTime('2026-12-24T02:48:30.500Z'))->format('Uv');
+$inRange = $podTs > ($now - 7 * 86400) * 1000 && $podTs < ($now + 86400) * 1000;
+$is('podman access', $pod[0], ['message' => 'GET /shop?token=*** 503', 'level' => 3, 'status' => 503, 'stream' => 'stdout', 'container_id' => 'ab12ab12ab12', 'app' => 'ab12ab12ab12', 'host' => 'vm1', 'client_ip' => '10.0.0.9', 'user_agent' => 'curl/8']);
+$is('podman json', $pod[1], ['message' => 'cache miss', 'level' => 4, 'user' => ['id' => 7], 'time' => null]);
+$is('podman plain', $pod[2], ['message' => 'plain hello', 'level' => 6, 'format' => 'container']);
+$is('podman nginx error', $pod[3], ['level' => 3, 'message' => 'connect() failed', 'stream' => 'stderr'] + ($inRange ? ['ts' => $podTs] : [])); // not shifted by the config time zone
+$is('podman colours', $pod[4], ['level' => 3, 'message' => 'ERROR payment failed']);
+$iso9 = gmdate('Y-m-d\TH:i:s', $now - 60) . '.123456789Z'; $file = ['log' => "[warn] slow\n", 'stream' => 'stderr', 'time' => $iso9]; $dk = ['ts' => $want + 123, 'level' => 4, 'message' => '[warn] slow', 'stream' => 'stderr'];
+$is('docker json-file, as a record', (function () use ($nz, $file) { $e = $nz($file, 'docker'); $e['attrs'] = json_decode($e['attrs'], true); return $e; })(), $dk);
+$is('docker json-file, tailed as text', $line(json_encode($file), ['timestamp' => $iso(0), 'file' => '/var/lib/docker/containers/' . str_repeat('c', 64) . '/' . str_repeat('c', 64) . '-json.log'], 'docker'), $dk + ['container_id' => 'cccccccccccc', 'ts_original' => null]);
+$is('vector docker_logs', $line('GET ok', ['container_name' => 'web', 'container_id' => str_repeat('d', 64), 'image' => 'nginx:1', 'stream' => 'stdout', 'timestamp' => $iso9, 'host' => 'vm', 'label' => ['a' => 'b'], 'container_created_at' => $iso9], 'docker'), ['ts' => $want + 123, 'app' => 'web', 'container' => 'web', 'container_id' => 'dddddddddddd', 'image' => 'nginx:1', 'host' => 'vm', 'label' => null, 'container_created_at' => null]);
+$is('fluentd docker driver', (function () use ($nz, $now) { $e = $nz(['log' => 'hi', 'container_name' => '/api', 'container_id' => str_repeat('e', 64), 'source' => 'stderr', 'time' => $now - 60], 'docker'); $e['attrs'] = json_decode($e['attrs'], true); return $e; })(), ['app' => 'api', 'stream' => 'stderr', 'ts' => $want, 'level' => 6]);
+$is('journald', (function () use ($nz, $now) { $e = $nz(['MESSAGE' => 'started', 'PRIORITY' => '3', 'CONTAINER_NAME' => 'db', 'CONTAINER_ID_FULL' => str_repeat('f', 64), 'IMAGE_NAME' => 'pg', '_HOSTNAME' => 'vm3', '_PID' => '1', '__REALTIME_TIMESTAMP' => (string) (($now - 60) * 1000000)], 'docker'); $e['attrs'] = json_decode($e['attrs'], true); return $e; })(), ['app' => 'db', 'host' => 'vm3', 'level' => 6, 'ts' => $want, 'image' => 'pg', '_PID' => null, 'PRIORITY' => null]);
+$is('compose', $line("web-1  | $iso9 ready", [], 'docker'), ['app' => 'web-1', 'message' => 'ready', 'ts' => $want + 123]);
+$is('partial', $line("$iso9 stdout P half", [], 'docker'), ['partial' => true, 'message' => 'half']);
+$is('not a container line', $line('a | b', [], 'docker'), ['message' => 'a | b']);
+
+$is('compose, custom name', $line("web  | $iso9 ready", [], 'docker'), ['app' => 'web', 'message' => 'ready', 'ts' => $want + 123]);
+$is('compose, coloured prefix', $line("\x1b[36mweb-1  |\x1b[0m {\"level\":\"error\",\"msg\":\"x\"}", [], 'docker'), ['app' => 'web-1', 'message' => 'x', 'level' => 3]);
+
+// ---- guard: allow list against whole ranges
+$overlaps = function (string $value, array $allow) { PushMyLog\Guard::run(['enabled' => false, 'allow_ips' => $allow]); return (new ReflectionMethod(PushMyLog\Guard::class, 'overlapsAllowed'))->invoke(null, $value); };
+same('allowed address inside the /64', true, $overlaps('2001:4860:abcd:1::/64', ['2001:4860:abcd:1::2']));
+same('another /64', false, $overlaps('2001:4860:abcd:2::/64', ['2001:4860:abcd:1::2']));
+same('allowed IPv4 range', true, $overlaps('8.8.8.8', ['8.8.8.0/24'])); same('other IPv4', false, $overlaps('8.8.9.8', ['8.8.8.0/24']));
+
+// ---- retention limit and old config files
+foreach ([14 => 7, 7 => 7, 3 => 3, 0 => 1] as $in => $out) same("retention $in", $out, PushMyLog\Config::normalize(['retention_days' => $in])['retention_days']);
+same('old config file', [7, ['q']], (fn($c) => [$c['retention_days'], $c['guard']['skip_params']])(PushMyLog\Config::normalize(['retention_days' => 14, 'rollup_days' => 365])));
+same('CrowdSec is off by default', false, $config['guard']['crowdsec']); same('guard only logs by default', false, $config['guard']['enforce']);
+
 // ---- metrics
 same('metrics', 2, $push($ka, json_encode(['date' => $now - 60, 'host' => 'vm1', 'cpu_p' => 12.5, 'user_p' => 3, 'x' => 'text']), 'metrics')['stored']);
 same('metrics filter', 1, $push($ka, json_encode(['date' => $now - 60, 'host' => 'vm1', 'Mem.used' => 5, 'Mem.free' => 6]), 'metrics', [], ['only' => 'Mem.used'])['stored']);
 same('metrics read', ['Mem.used', 'cpu_p', 'user_p'], array_keys($ra->metrics($from, $to)));
 same('metrics are scoped', [], (new LogReader($db, $b))->metrics($from, $to));
 
-// ---- deleting a client
-$c = $clients->create('gamma', 100000); $kc = $clients->addKey($c);
+// ---- deleting a source
+$c = $sources->create('gamma', 'auto', 100000); $kc = $sources->addKey($c);
 $push($kc, $many); $push($kc, json_encode(['date' => $now - 60, 'cpu' => 1]), 'metrics');
 $left = fn(int $id) => array_map(fn($t) => (int) $db->value("SELECT COUNT(*) FROM $t WHERE client_id = ?", [$id]), ['k' => 'api_keys', 'l' => 'logs', 'r' => 'rollup', 's' => 'samples', 'u' => 'usage_daily']);
-$others = [$left($a), $left($b)]; $names = fn() => array_column($clients->all(), 'name');
+$others = [$left($a), $left($b)]; $names = fn() => array_column($sources->all(), 'name');
 ok('gamma has data in every table', min($left($c)) > 0, $left($c));
-same('no time left: not finished', false, $clients->delete($c, -1));
-same('marked as deleting', [false, true], array_values(array_intersect_key(array_column($clients->all(), null, 'id')[$c], ['active' => 1, 'deleting' => 1])));
+same('no time left: not finished', false, $sources->delete($c, -1));
+same('marked as deleting', [false, true], array_values(array_intersect_key(array_column($sources->all(), null, 'id')[$c], ['active' => 1, 'deleting' => 1])));
 throws('refuses logs while deleting', HttpError::class, fn() => $push($kc, '{}'), 401);
-$clients->update($c, 5, true); $clients->addKey($c);
-same('cannot be revived', [true, 0], [array_column($clients->all(), null, 'id')[$c]['deleting'], $left($c)['k']]);
+$sources->update($c, 'auto', 5, true); $sources->addKey($c);
+same('cannot be revived', [true, 0], [array_column($sources->all(), null, 'id')[$c]['deleting'], $left($c)['k']]);
 throws('a write that already passed the key check', HttpError::class, fn() => (new PushMyLog\Store\LogWriter($db, $c))->storeSamples([['ts' => $now, 'host' => '', 'name' => 'x', 'value' => 1.0]], 1), 401);
 $schema->rotate(); // cron finishes the job
-same('nothing left', 0, array_sum($left($c))); ok('client row gone', !in_array('gamma', $names(), true));
-same('other clients untouched', $others, [$left($a), $left($b)]);
-same('name can be used again', true, $clients->create('gamma', 1) !== $c);
-same('deletes in one go', true, $clients->delete((int) $db->value("SELECT id FROM clients WHERE name = 'gamma'"), 15));
+same('nothing left', 0, array_sum($left($c))); ok('source row gone', !in_array('gamma', $names(), true));
+same('other sources untouched', $others, [$left($a), $left($b)]);
+same('name can be used again', true, $sources->create('gamma', 'auto', 1) !== $c);
+same('deletes in one go', true, $sources->delete((int) $db->value("SELECT id FROM clients WHERE name = 'gamma'"), 15));
 ok('ZeroVer', (bool) preg_match('/^0\.\d+\.\d+$/', PushMyLog\VERSION)); ok('changelog has this version', str_contains(file_get_contents(__DIR__ . '/../CHANGELOG.md'), '## ' . PushMyLog\VERSION . ' - '));
+
+// ---- upgrade from 0.2.0, whose table had no type
+$db->pdo()->exec('ALTER TABLE clients DROP COLUMN type'); $db->run("DELETE FROM meta WHERE k = 'schema'");
+throws('ingest asks for a retry while upgrading', HttpError::class, fn() => $push($ka, '{"message":"up"}'), 503);
+same('then works', 1, $push($ka, '{"message":"up"}')['stored']);
+same('old sources keep detecting', 'auto', $sources->byKey($ka)['type']);
+$db->meta('last_rotate', (string) ($now - 86400)); $db->meta('rotate_error', 'old problem'); $schema->rotateIfDue();
+same('a good cleanup clears the error', '', $db->meta('rotate_error'));
+$other = new Db($config['db']); $other->value("SELECT GET_LOCK(?, 0)", [substr('pml_rotate_' . md5((string) $db->value('SELECT DATABASE()')), 0, 60)]);
+same('only one cleanup at a time', ['another cleanup is running'], $schema->rotate(null, 10, 0)); unset($other);
+same('daily cleanup runs by itself', gmdate('Ymd'), gmdate('Ymd', (int) $db->meta('last_rotate')));
+
+$raw = new LogReader($db, $a); $old = $nz(['ts' => $now - 7 * 86400 + 60, 'message' => 'edge']); (new PushMyLog\Store\LogWriter($db, $a))->store([$old], 1); $schema->rotate($now + 86400);
+same('nothing older than 7 days', 0, (int) $db->value('SELECT COUNT(*) FROM logs WHERE ts < ?', [($now - 6 * 86400) * 1000]));
 
 // ---- rotation really removes old data, and survives a stopped cron
 $before = (int) $db->value('SELECT COUNT(*) FROM logs');
-$schema->rotate($now + 10 * 86400);
+$schema->rotate($now + 5 * 86400);
 same('nothing dropped too early', $before, (int) $db->value('SELECT COUNT(*) FROM logs'));
 $schema->rotate($now + 40 * 86400);
 same('old logs dropped', 0, (int) $db->value('SELECT COUNT(*) FROM logs'));
-ok('partition count is stable', count($schema->partitions()) === 19, count($schema->partitions()));
-same('rollup outlives logs', true, (int) $db->value('SELECT COUNT(*) FROM rollup') > 0);
+ok('partition count is stable', count($schema->partitions()) === 11, count($schema->partitions()));
+same('volume counts and samples go too', [0, 0], [(int) $db->value('SELECT COUNT(*) FROM rollup'), (int) $db->value('SELECT COUNT(*) FROM samples')]);
 // host without partitions
 $db->pdo()->exec('ALTER TABLE logs REMOVE PARTITIONING');
 $push($ka, $ndjson); $schema->rotate($now + 40 * 86400);
 same('fallback delete', 0, (int) $db->value('SELECT COUNT(*) FROM logs'));
 ok('fallback warns', count($schema->warnings()) === 1, $schema->warnings());
+
+// ---- every template compiles
+$latte = new Latte\Engine();
+foreach (glob(__DIR__ . '/../views/*/*.latte') as $f) { $err = ''; try { $latte->compile($f); } catch (Throwable $e) { $err = $e->getMessage(); } same('template ' . basename($f), '', $err); }
 
 echo "$pass passed, $fail failed\n";
 exit($fail ? 1 : 0);
