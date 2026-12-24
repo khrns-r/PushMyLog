@@ -1,0 +1,20 @@
+{layout '../partials/layout.latte'}
+{block title}Metrics{/block}
+{block content}
+{if !$client}
+  {include '../partials/empty.latte', title: 'No clients yet', text: 'Add a client on the Clients page first.'}
+{else}
+<form class="bar" method="get" action="/metrics" x-data="autoForm" x-on:change="submit">
+  {include '../partials/select.latte', label: 'Client', name: 'client', selected: $client['id'], options: array_column($clients, 'name', 'id')}
+  {include '../partials/select.latte', label: 'Time', name: 'range', selected: $range->preset, options: array_combine($presets, array_map(fn($p) => "Last $p", $presets))}
+  <noscript><button>Show</button></noscript>
+</form>
+{if $charts}
+  <div class="grid">
+    <section n:foreach="$charts as $name => $chart" class="panel"><h2>{$name}</h2>{include '../partials/chart.latte', chart: $chart, mode: 'lines'}</section>
+  </div>
+{else}
+  {include '../partials/empty.latte', title: 'No metrics in this time range', text: 'Send numeric fields to /ingest/metrics. The README has a Fluent Bit example for CPU and memory.'}
+{/if}
+{/if}
+{/block}

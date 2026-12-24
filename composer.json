@@ -1,0 +1,25 @@
+{
+  "name": "madilama/pushmylog",
+  "description": "Small push-based log manager for ordinary PHP and MySQL hosting",
+  "type": "project",
+  "license": "MIT",
+  "require": {
+    "php": ">=8.2",
+    "ext-json": "*",
+    "ext-mbstring": "*",
+    "ext-pdo_mysql": "*",
+    "ext-zlib": "*",
+    "flightphp/core": "3.19.5",
+    "latte/latte": "3.1.11",
+    "netgen/query-translator": "1.1.0"
+  },
+  "autoload": {
+    "psr-4": {
+      "PushMyLog\\": "app/"
+    }
+  },
+  "config": {
+    "optimize-autoloader": true,
+    "sort-packages": true
+  }
+}

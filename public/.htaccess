@@ -1,0 +1,23 @@
+# The project root denies everything. Only this folder is public.
+Require all granted
+Options -Indexes
+DirectoryIndex index.php
+RewriteEngine On
+
+# FastCGI drops this header unless it is copied
+RewriteCond %{HTTP:Authorization} .
+RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
+
+RewriteCond %{REQUEST_FILENAME} !-f
+RewriteRule ^ index.php [L]
+
+<IfModule mod_expires.c>
+  ExpiresActive On
+  ExpiresByType text/css "access plus 1 day"
+  ExpiresByType application/javascript "access plus 1 day"
+  ExpiresByType text/javascript "access plus 1 day"
+</IfModule>
+
+<FilesMatch "^\.">
+  Require all denied
+</FilesMatch>

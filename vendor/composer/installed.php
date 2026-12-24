@@ -1,0 +1,56 @@
+<?php return array(
+    'root' => array(
+        'name' => 'madilama/pushmylog',
+        'pretty_version' => '1.0.0+no-version-set',
+        'version' => '1.0.0.0',
+        'reference' => null,
+        'type' => 'project',
+        'install_path' => __DIR__ . '/../../',
+        'aliases' => array(),
+        'dev' => false,
+    ),
+    'versions' => array(
+        'flightphp/core' => array(
+            'pretty_version' => '3.19.5',
+            'version' => '3.19.5.0',
+            'reference' => 'b9d3bdcffe186a753bd6a7f8a4e0434480a67c5c',
+            'type' => 'library',
+            'install_path' => __DIR__ . '/../flightphp/core',
+            'aliases' => array(),
+            'dev_requirement' => false,
+        ),
+        'latte/latte' => array(
+            'pretty_version' => '3.1.11',
+            'version' => '3.1.11.0',
+            'reference' => '72c91b8558ca0deba79ea6119c3c2d7a1d393983',
+            'type' => 'library',
+            'install_path' => __DIR__ . '/../latte/latte',
+            'aliases' => array(),
+            'dev_requirement' => false,
+        ),
+        'madilama/pushmylog' => array(
+            'pretty_version' => '1.0.0+no-version-set',
+            'version' => '1.0.0.0',
+            'reference' => null,
+            'type' => 'project',
+            'install_path' => __DIR__ . '/../../',
+            'aliases' => array(),
+            'dev_requirement' => false,
+        ),
+        'mikecao/flight' => array(
+            'dev_requirement' => false,
+            'replaced' => array(
+                0 => '2.0.2',
+            ),
+        ),
+        'netgen/query-translator' => array(
+            'pretty_version' => '1.1.0',
+            'version' => '1.1.0.0',
+            'reference' => 'd38e4e4d947aa205ff81594d302b1080e96b79f6',
+            'type' => 'library',
+            'install_path' => __DIR__ . '/../netgen/query-translator',
+            'aliases' => array(),
+            'dev_requirement' => false,
+        ),
+    ),
+);

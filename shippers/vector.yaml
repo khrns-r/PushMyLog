@@ -1,0 +1,45 @@
+# Tested with Vector 0.64 and real nginx, Apache and rsyslog output.
+# Put the API key alone in /etc/vector/secrets/pushmylog (chmod 600).
+# Vector no longer expands ${VARS} in this file unless you start it with a special flag.
+#
+# No parsing is needed here: PushMyLog recognises nginx, Apache and syslog lines itself.
+data_dir: /var/lib/vector
+
+secret:
+  keys: { type: directory, path: /etc/vector/secrets }
+
+sources:
+  # Remove the paths you do not have.
+  files:
+    type: file
+    read_from: end
+    include:
+      - /var/log/nginx/*.log
+      - /var/log/apache2/*.log
+      - /var/log/httpd/*_log
+      - /var/log/syslog
+      - /var/log/messages
+      - /var/log/auth.log
+  # Receives syslog from routers, firewalls and other servers. Keep it on a private network.
+  # network_syslog: { type: syslog, mode: udp, address: 10.0.0.1:5514 }
+
+transforms:
+  add_id:
+    type: remap
+    inputs: [files]            # add network_syslog here if you use it
+    source: .event_id = uuid_v7()
+
+sinks:
+  pushmylog:
+    type: http
+    inputs: [add_id]
+    # ?tz= is the time zone of this server. nginx error, Apache error and classic syslog lines do not state one.
+    uri: https://logs.example.com/ingest/vector?tz=Asia/Jakarta
+    compression: gzip
+    encoding: { codec: json }
+    framing: { method: newline_delimited }
+    batch: { max_events: 500, max_bytes: 1000000, timeout_secs: 10 }
+    buffer: { type: disk, max_size: 536870912, when_full: block }
+    request:
+      concurrency: 1
+      headers: { X-Api-Key: "SECRET[keys.pushmylog]" }

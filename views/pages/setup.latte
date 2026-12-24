@@ -1,0 +1,13 @@
+{layout '../partials/layout.latte'}
+{block title}Setup{/block}
+{block content}
+<form method="post" action="/setup" class="panel card">
+  <h1>First-time setup</h1>
+  <p>This creates the database tables and your admin user. The page turns itself off afterwards.</p>
+  {include '../partials/csrf.latte'}
+  {include '../partials/field.latte', label: 'Setup key from config.php', name: 'setup_key', type: 'password'}
+  {include '../partials/field.latte', label: 'User name', name: 'name', autocomplete: 'username'}
+  {include '../partials/field.latte', label: 'Password, 10 characters or more', name: 'password', type: 'password', autocomplete: 'new-password', minlength: 10}
+  <button>Create tables and user</button>
+</form>
+{/block}

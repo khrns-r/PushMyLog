@@ -1,0 +1,15 @@
+<pre>{$row['message']}</pre>
+<dl>
+  {var $fields = [level: \PushMyLog\Level::name((int) $row['level']), host: $row['host'], app: $row['app']] + $attrs}
+  {foreach $fields as $name => $value}
+    {continueIf $value === ''}
+    <dt>{$name}</dt>
+    <dd>
+      {if strlen($value) <= 200 && preg_match('/^[A-Za-z_][\w.\-]*$/', $name)}
+        <button class="value" data-field="{$name}" data-value="{$value}" title="Only show this value">{$value}</button>
+        <button class="value not" data-field="{$name}" data-value="{$value}" data-not aria-label="Hide {$name} {$value}" title="Hide this value">hide</button>
+      {else}{$value}{/if}
+    </dd>
+  {/foreach}
+  <dt>time</dt><dd>{$row['ts']|when: 'D d M Y H:i:s.v T'}, received {$row['received_at']|when: 'H:i:s'}</dd>
+</dl>

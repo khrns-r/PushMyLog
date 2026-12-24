@@ -1,0 +1,43 @@
+{layout '../partials/layout.latte'}
+{block title}Clients{/block}
+{block content}
+<p n:foreach="$warnings as $w" class="alert" role="alert">{$w}</p>
+
+<section n:if="$newKey" class="panel">
+  <h2>New API key</h2>
+  <p>Copy it now. Only a hash is stored, so it cannot be shown again.</p>
+  <pre>{$newKey}</pre>
+  <p>Send a test log:</p>
+  <pre>curl {$url}/ingest/generic \
+  -H "X-Api-Key: {$newKey}" -H "Content-Type: application/json" \
+  -d '{l}"level":"info","host":"test","app":"curl","message":"hello"{r}'</pre>
+</section>
+
+<section class="panel" n:foreach="$list as $c">
+  <h2>{$c['name']}{if !$c['active']} <small>(paused)</small>{/if}</h2>
+  <p>{$c['today']|num} of {$c['daily_quota']|num} logs today, {round($c['today_bytes'] / 1048576, 1)} MB received.
+    {if $c['last_at']}Last log {$c['last_at'] * 1000|when: 'd M H:i'}.{else}Nothing received yet.{/if}</p>
+  <form method="post" action="/clients/{$c['id']}" class="bar">
+    {include '../partials/csrf.latte'}
+    {include '../partials/field.latte', label: 'Logs per day', name: 'quota', type: 'number', value: $c['daily_quota'], min: 1}
+    <label class="check"><input type="checkbox" name="active" value="1" checked={(bool) $c['active']}> Accept logs</label>
+    <button class="small">Save</button>
+  </form>
+  <ul class="keys">
+    <li n:foreach="$c['keys'] as $k">
+      <form method="post" action="/keys/{$k['id']}/revoke" class="bar">{include '../partials/csrf.latte'}
+        <span>Key ending <code>{$k['hint']}</code>, made {$k['created_at'] * 1000|when: 'd M Y'}</span><button class="small">Revoke</button></form>
+    </li>
+  </ul>
+  <form method="post" action="/clients/{$c['id']}/keys">{include '../partials/csrf.latte'}<button class="small">Add a key</button></form>
+</section>
+
+<form method="post" action="/clients" class="panel bar">
+  <h2>Add a client</h2>
+  {include '../partials/csrf.latte'}
+  {include '../partials/field.latte', label: 'Name', name: 'name'}
+  {include '../partials/field.latte', label: 'Logs per day', name: 'quota', type: 'number', value: 200000, min: 1}
+  <button>Add client</button>
+</form>
+<p class="meta">Logs are kept for {$retention} days for all clients.</p>
+{/block}

@@ -1,0 +1,257 @@
+<?php
+// Plain PHP tests, no framework:  DB_DSN=... DB_USER=... DB_PASS=... php tests/run.php
+// WARNING: drops every PushMyLog table in that database. The name must end in _test.
+error_reporting(E_ALL);
+require __DIR__ . '/../vendor/autoload.php';
+set_error_handler(function ($no, $msg, $file, $line) {
+    if (!(error_reporting() & $no) || ($no === E_DEPRECATED && str_contains($file, '/vendor/'))) return true;
+    throw new ErrorException($msg, 0, $no, $file, $line);
+});
+
+use PushMyLog\{HttpError, Level};
+use PushMyLog\Ingest\{Decoder, IngestController, Normalizer};
+use PushMyLog\Query\{Query, QueryError};
+use PushMyLog\Store\{Clients, Db, LogReader, Schema};
+
+$config = require __DIR__ . '/../config.sample.php';
+$config['db'] = ['dsn' => getenv('DB_DSN'), 'user' => getenv('DB_USER'), 'pass' => getenv('DB_PASS')];
+$db = new Db($config['db']);
+if (!str_ends_with((string) $db->value('SELECT DATABASE()'), '_test')) exit("Refusing to run: the database name must end in _test.\n");
+foreach (['meta','users','login_failures','clients','api_keys','usage_daily','logs','rollup','samples'] as $t) $db->pdo()->exec("DROP TABLE IF EXISTS $t");
+
+$pass = 0; $fail = 0;
+function ok(string $name, bool $cond, mixed $info = null): void {
+    global $pass, $fail;
+    $cond ? $pass++ : $fail++;
+    if (!$cond) echo "FAIL  $name", $info === null ? '' : '  ' . json_encode($info), "\n";
+}
+function same(string $name, mixed $want, mixed $got): void { ok($name, $want === $got, ['want' => $want, 'got' => $got]); }
+function throws(string $name, string $class, callable $fn, ?int $status = null): void {
+    try { $fn(); ok($name, false, 'nothing thrown'); }
+    catch (Throwable $e) { ok($name, $e instanceof $class && ($status === null || $e->status === $status), get_class($e) . ' ' . $e->getMessage()); }
+}
+
+// ---- schema and partitions
+$schema = new Schema($db, $config);
+$schema->install(); $schema->install();
+$p = $schema->partitions();
+ok('daily partitions exist', count($p) === 14 + 1 + 3 + 1, count($p));
+ok('pmax is last', array_key_last($p) === 'pmax');
+same('no warnings after install', [], $schema->warnings());
+same('rotate twice adds nothing', count($p), (function () use ($schema) { $schema->rotate(); return count($schema->partitions()); })());
+
+// ---- clients
+$clients = new Clients($db);
+$a = $clients->create('alpha', 100000); $b = $clients->create('beta', 100000);
+$ka = $clients->addKey($a); $kb = $clients->addKey($b);
+same('key finds its client', $a, (int) $clients->byKey($ka)['id']);
+same('wrong key', null, $clients->byKey('pml_nope'));
+ok('key is stored hashed', $db->value('SELECT COUNT(*) FROM api_keys WHERE key_hash = ?', [$ka]) == 0);
+
+$ingest = new IngestController($db, $config);
+$push = fn(string $key, string $body, string $source = 'generic', array $srv = [], array $q = []) =>
+    $ingest->handle($source, $body, $srv + ['HTTP_X_API_KEY' => $key, 'CONTENT_TYPE' => 'application/json', 'CONTENT_LENGTH' => strlen($body)], $q);
+$now = time(); $iso = fn(int $ago) => gmdate('Y-m-d\TH:i:s\Z', $now - $ago);
+$from = ($now - 86400) * 1000; $to = ($now + 60) * 1000;
+$find = function (string $q, ?int $client = null) use ($db, $a, $from, $to) {
+    $r = (new LogReader($db, $client ?? $a))->rows(Query::parse($q), $from, $to)['rows'];
+    $m = array_column($r, 'message'); sort($m); return $m;
+};
+
+// ---- formats
+$ndjson = implode("\n", array_map('json_encode', [
+    ['ts' => $iso(50), 'level' => 'error', 'host' => 'web-1', 'app' => 'nginx', 'message' => 'upstream timeout 100%', 'status' => 502, 'ip' => '10.0.0.1'],
+    ['ts' => $iso(40), 'level' => 'info',  'host' => 'web-1', 'app' => 'nginx', 'message' => 'GET /ok', 'status' => 200, 'ip' => '10.0.0.2'],
+    ['ts' => $iso(30), 'level' => 'warn',  'host' => 'web-2', 'app' => 'shop',  'message' => "it's slow_query", 'http' => ['ms' => 1500]],
+    ['ts' => $iso(20), 'level' => 'crit',  'host' => 'web-2', 'app' => 'shop',  'message' => 'disk 100 full', 'user' => ['password' => 'hunter2', 'name' => 'Ani']],
+]));
+same('ndjson', ['accepted' => 4, 'stored' => 4, 'unparsed' => 0], $push($ka, $ndjson));
+same('retry stores nothing', 0, $push($ka, $ndjson)['stored']);
+same('retry leaves rollup alone', 4, (int) $db->value('SELECT SUM(n) FROM rollup WHERE client_id = ?', [$a]));
+same('gzip', 0, $push($ka, gzencode($ndjson), 'vector', ['HTTP_CONTENT_ENCODING' => 'gzip'])['stored']);
+same('gzip without header', 4, $push($ka, gzencode($ndjson))['accepted']);
+same('host inflated it already', 4, $push($ka, $ndjson, 'generic', ['HTTP_CONTENT_ENCODING' => 'gzip'])['accepted']);
+same('json array', 2, $push($kb, json_encode([['message' => 'b one', 'level' => 'error'], ['message' => 'b two']]))['stored']);
+same('pretty single object', 1, $push($kb, json_encode(['message' => 'b pretty', 'level' => 3], JSON_PRETTY_PRINT))['stored']);
+same('text lines', 3, $push($kb, "[error] one\nplain\nplain\n", 'generic', ['CONTENT_TYPE' => 'text/plain'], ['app' => 'cron', 'host' => 'vm'])['stored']);
+same('bad line is kept', ['accepted' => 2, 'stored' => 2, 'unparsed' => 1], $push($kb, "{\"message\":\"good\"}\n{\"message\": brok"));
+same('empty body', 0, $push($ka, "\n")['accepted']);
+same('identical lines in a batch are kept', 3, $push($kb, str_repeat(json_encode(['ts' => $iso(5), 'message' => 'same']) . "\n", 3))['stored']);
+same('event_id wins', 1, $push($kb, json_encode([['ts' => $iso(5), 'event_id' => 'x', 'message' => '1'], ['ts' => $iso(5), 'event_id' => 'x', 'message' => '2']]))['stored']);
+
+// ---- rejections
+throws('no key', HttpError::class, fn() => $push('', '{}'), 401);
+throws('bad source', HttpError::class, fn() => $push($ka, '{}', '../config'), 404);
+throws('too big', HttpError::class, fn() => $push($ka, str_repeat('x', 2097153)), 413);
+throws('PHP dropped the body', HttpError::class, fn() => $push($ka, '', 'generic', ['CONTENT_LENGTH' => 99]), 413);
+throws('gzip bomb', HttpError::class, fn() => $push($ka, gzencode(str_repeat('0', 40_000_000))), 413);
+throws('cut gzip', HttpError::class, fn() => $push($ka, substr(gzencode($ndjson), 0, 60)), 400);
+throws('too many events', HttpError::class, fn() => $push($ka, str_repeat("{}\n", 5001)), 413);
+$clients->update($b, 1, true); throws('quota', HttpError::class, fn() => $push($kb, '{}'), 429);
+$clients->update($b, 100000, false); throws('disabled client', HttpError::class, fn() => $push($kb, '{}'), 401);
+$clients->update($b, 100000, true);
+
+// ---- search
+same('field', ['upstream timeout 100%'], $find('level:error'));
+same('and is implied', ['GET /ok'], $find('app:nginx level:info'));
+same('or, group', ['disk 100 full', 'upstream timeout 100%'], $find('(level:error OR level:critical)'));
+same('|| is or, not a pipe', ['disk 100 full', 'upstream timeout 100%'], $find('level:error || level:critical'));
+same('field group', ['disk 100 full', 'upstream timeout 100%'], $find('level:(error OR critical)'));
+same('level at least', ['disk 100 full', "it's slow_query", 'upstream timeout 100%'], $find('level:>=warning'));
+same('level below', ['GET /ok'], $find('level:<warning'));
+same('minus', ['disk 100 full', "it's slow_query"], $find('-app:nginx'));
+same('minus includes logs without the field', ['GET /ok', 'disk 100 full', "it's slow_query"], $find('-status:502'));
+same('not', ['GET /ok'], $find('app:nginx NOT level:error'));
+same('attr', ['upstream timeout 100%'], $find('status:502'));
+same('attrs. prefix', ['upstream timeout 100%'], $find('attrs.status:502'));
+same('attr compare', ['upstream timeout 100%'], $find('status:>=500'));
+same('nested compare', ["it's slow_query"], $find('http.ms:>1000'));
+same('nested value', ['disk 100 full'], $find('user.name:Ani'));
+same('compare is numeric', ['GET /ok', 'upstream timeout 100%'], $find('status:>99'));
+same('exists', ['GET /ok', 'upstream timeout 100%'], $find('status:*'));
+same('wildcard', ['disk 100 full', "it's slow_query"], $find('host:web* app:sh*p'));
+same('text', ['upstream timeout 100%'], $find('timeout'));
+same('phrase', ['disk 100 full'], $find('"100 full"'));
+same('percent is literal', ['upstream timeout 100%'], $find('100%'));
+same('underscore is literal', [], $find('slowXquery'));
+same('quote is literal', ["it's slow_query"], $find("it's"));
+same('ip', ['GET /ok'], $find('ip:10.0.0.2'));
+same('time as text', [], $find('"12:30:00"'));
+same('url is text', [], $find('http://a.b/c'));
+same('password is masked', 0, (int) $db->value("SELECT COUNT(*) FROM logs WHERE attrs LIKE '%hunter2%'"));
+
+// ---- injection and hostile input
+$total = (int) $db->value('SELECT COUNT(*) FROM logs');
+foreach (["' OR '1'='1", "x' OR 1=1 -- ", "host:' OR 1=1 --", "host:\"' OR ''='\"", 'attrs.a\' OR 1=1:x', 'status:>=1) OR (1=1', "host:x\\' OR 1=1 #",
+          "' UNION SELECT name, pass_hash, 1, 1, 1, 1 FROM users --", "'; DROP TABLE logs; --", "message:!' ESCAPE '", 'a:b"c', "\0", "\xff\xfe", '"', '((((', 'AND', 'OR OR', '-', '--', '!', '+', '*', '%', '_', 'a.b.c.d:1',
+          'level:"error"', 'client_id:2', 'host:* OR client_id:*'] as $q) {
+    try { $n = count($find($q)); ok("hostile: $q", $n <= 4, $n); } catch (QueryError) { ok("hostile: $q", true); }
+}
+same('tables survived', $total, (int) $db->value('SELECT COUNT(*) FROM logs'));
+foreach (["count by host; DROP TABLE logs", "count by (SELECT 1)", "count by host'", 'top 5 host;', 'timechart 5m by a b', 'delete', ''] as $p)
+    throws("bad pipe: $p", QueryError::class, fn() => Query::parse("level:error | $p"));
+foreach (['level:banana', 'status:>=abc', str_repeat('a ', 41), str_repeat('a', 1001)] as $q) throws("bad query: " . substr($q, 0, 20), QueryError::class, fn() => Query::parse($q));
+
+// random soup must never cause a database error
+mt_srand(7); $bits = ['level:', 'host:', 'a.b:', '"', '(', ')', ' ', '-', '+', '!', '|', '||', "'", '\\', '*', '%', '>=', '5', 'error', 'x', 'AND', 'OR', 'NOT', '#', '@', ',', "\n", 'é', '$', '[0]', '`'];
+$crash = null;
+for ($i = 0; $i < 3000 && !$crash; $i++) {
+    $q = ''; for ($j = mt_rand(1, 14); $j; $j--) $q .= $bits[array_rand($bits)];
+    try { $find($q); } catch (QueryError) {} catch (Throwable $e) { $crash = [$q, get_class($e), $e->getMessage()]; }
+}
+ok('3000 random queries, no crash', $crash === null, $crash);
+
+// ---- tenant isolation
+foreach (['', 'level:info OR level:error', 'b', '1 OR 1', '-x'] as $q)
+    ok("alpha never sees beta: $q", !preg_grep('/^(b (one|two|pretty)|same|good)$/', $find($q)), $find($q));
+ok('beta sees its own', in_array('b one', $find('', $b), true));
+$row = (new LogReader($db, $a))->rows(Query::parse(''), $from, $to)['rows'][0];
+ok('one() works', (new LogReader($db, $a))->one((int) $row['ts'], $row['id']) !== null);
+same('one() is scoped', null, (new LogReader($db, $b))->one((int) $row['ts'], $row['id']));
+
+// ---- pipes, and rollup agrees with raw logs
+$ra = new LogReader($db, $a);
+same('count by', [[['web-1'], 2], [['web-2'], 2]], $ra->table(Query::parse('| count by host'), $from, $to));
+same('count by attr', [[['200'], 1], [['502'], 1]], $ra->table(Query::parse('status:* | count by status'), $from, $to));
+same('count by two', 4, count($ra->table(Query::parse('| count by app, level'), $from, $to)));
+same('top', 1, count($ra->table(Query::parse('| top 1 app'), $from, $to)));
+same('by nested', 'Ani', $ra->table(Query::parse('user.name:* | count by user.name'), $from, $to)[0][0][0]);
+$sum = fn($s) => array_sum(array_map('array_sum', $s['series']));
+same('series from rollup', 4, $sum($ra->series(Query::parse(''), $from, $to)));
+same('series from raw', 1, $sum($ra->series(Query::parse('timeout'), $from, $to)));
+same('series filtered', 1, $sum($ra->series(Query::parse('level:error'), $from, $to)));
+$q = Query::parse('| timechart 10m by host'); $s = $ra->series($q, $from, $to, $q->by[0]);
+same('timechart step', 600, $s['step']); same('timechart total', 4, $sum($s));
+throws('too many points', QueryError::class, fn() => $ra->series(Query::parse('| timechart 1m'), $from - 86400000 * 20, $to));
+
+// ---- paging
+$many = ''; for ($i = 0; $i < 250; $i++) $many .= json_encode(['ts' => $now - 3600 + intdiv($i, 50), 'message' => "page $i"]) . "\n";
+$push($ka, $many); $seen = []; $cur = null;
+do { $r = $ra->rows(Query::parse('page'), $from, $to, $cur); foreach ($r['rows'] as $x) $seen[] = $x['message']; $l = end($r['rows']); $cur = [(int) $l['ts'], $l['id']]; } while ($r['more']);
+same('paging returns each row once', [250, 250], [count($seen), count(array_unique($seen))]);
+
+// ---- normalizer details
+$nz = fn(array $r, string $src = 'generic', array $d = []) => (new Normalizer($src, $config, $d + ['host' => '', 'app' => ''], $now * 1000))->log($r);
+foreach (['iso' => $iso(60), 'sec' => $now - 60, 'float' => $now - 60 + 0.0, 'ms' => ($now - 60) * 1000, 'us string' => (string) (($now - 60) * 1000000), 'ns' => ($now - 60) * 1000000000,
+          'nginx' => gmdate('d/M/Y:H:i:s O', $now - 60), 'offset' => (new DateTime('@' . ($now - 60)))->setTimezone(new DateTimeZone('Asia/Jakarta'))->format(DATE_ATOM),
+          'nanos' => gmdate('Y-m-d\TH:i:s', $now - 60) . '.000000000Z'] as $k => $v) same("time $k", ($now - 60) * 1000, $nz(['ts' => $v, 'message' => 'x'])['ts']);
+same('far future is clamped', $now * 1000, $nz(['ts' => '2099-01-01', 'message' => 'x'])['ts']);
+ok('original time is kept', str_contains($nz(['ts' => '1999-01-01', 'message' => 'x'])['attrs'], '1999-01-01'));
+same('journald', [3, 'vm9', 'sshd', 'hi'], array_values(array_intersect_key($nz(['PRIORITY' => '3', 'SYSLOG_IDENTIFIER' => 'sshd', '_HOSTNAME' => 'vm9', 'MESSAGE' => 'hi']), array_flip(['level', 'app', 'host', 'message']))));
+same('app from file', 'backup', $nz(['log' => 'x', 'file' => '/var/log/backup.log'], 'fluentbit')['app']);
+same('k8s nested app', 'api', $nz(['log' => 'x', 'kubernetes' => ['container_name' => 'api']])['app']);
+same('monolog', 3, $nz(['message' => 'x', 'level' => 400, 'level_name' => 'ERROR'])['level']);
+same('guess level', 3, $nz(['message' => '2026/12/24 [error] 12#0: boom'])['level']);
+same('no false guess', 6, $nz(['message' => 'user viewed the error page'])['level']);
+same('no message', true, str_contains($nz(['a' => 1, 'b' => 2])['message'], '"a":1'));
+same('bad utf8 host', 64, mb_strlen($nz(['message' => "\xff", 'host' => str_repeat('é', 200)])['host']));
+ok('long message is cut', strlen($nz(['message' => str_repeat('é', 40000)])['message']) <= 32768);
+ok('huge attrs is valid json', json_decode($nz(['message' => 'x', 'blob' => str_repeat('"', 90000)])['attrs']) !== null);
+same('pino', Level::parse(50), 3); 
+
+// ---- nginx, Apache and syslog lines
+$jkt = new DateTimeZone('Asia/Jakarta'); $at = fn(string $f, ?DateTimeZone $z = null) => (new DateTime('@' . ($now - 60)))->setTimezone($z ?? $jkt)->format($f); $want = ($now - 60) * 1000;
+$line = function (string $s, array $rec = [], string $src = 'generic', array $d = []) use ($nz) { $e = $nz(['message' => $s] + $rec, $src, $d); $e['attrs'] = json_decode($e['attrs'] ?? '[]', true); return $e; };
+$is = function (string $name, array $e, array $want) { foreach ($want as $k => $v) same("$name $k", $v, $e[$k] ?? $e['attrs'][$k] ?? null); };
+$t = $at('d/M/Y:H:i:s O');
+$is('combined', $line("203.0.113.9 - ani [$t] \"GET /cart?id=1&token=s3cret HTTP/1.1\" 502 157 \"https://a.example/x\" \"Mozilla/5.0 (X11) \\\"q\\\"\"", [], 'nginx'),
+    ['ts' => $want, 'level' => 3, 'app' => 'nginx', 'message' => 'GET /cart?id=1&token=*** 502', 'client_ip' => '203.0.113.9', 'user' => 'ani', 'method' => 'GET', 'status' => 502, 'bytes' => 157, 'protocol' => 'HTTP/1.1', 'referer' => 'https://a.example/x', 'user_agent' => 'Mozilla/5.0 (X11) \\"q\\"', 'format' => 'access']);
+$is('common, ipv6', $line("2001:db8::7 - - [$t] \"POST /x HTTP/2.0\" 404 -", [], 'apache'), ['level' => 4, 'client_ip' => '2001:db8::7', 'bytes' => 0, 'app' => 'apache', 'user' => null]);
+$is('vhost_combined', $line("shop.example:443 10.0.0.1 - - [$t] \"GET / HTTP/1.1\" 200 5 \"-\" \"curl/8\""), ['vhost' => 'shop.example:443', 'client_ip' => '10.0.0.1', 'level' => 6, 'referer' => null]);
+$is('nginx main', $line("10.0.0.1 - - [$t] \"GET / HTTP/1.1\" 200 5 \"-\" \"curl/8\" \"198.51.100.4\""), ['forwarded_for' => '198.51.100.4']);
+$is('request time', $line("10.0.0.1 - - [$t] \"GET / HTTP/1.1\" 200 5 \"-\" \"curl/8\" 0.734"), ['request_time' => 0.734]);
+$is('tls junk', $line("10.0.0.1 - - [$t] \"\\x16\\x03\\x01\" 400 150 \"-\" \"-\""), ['status' => 400, 'request' => '\\x16\\x03\\x01', 'method' => null, 'level' => 4]);
+$is('nginx error', $line($at('Y/m/d H:i:s') . ' [error] 12#12: *34 upstream timed out (110: Connection timed out) while connecting to upstream, client: 203.0.113.9, server: shop.example, request: "GET /cart HTTP/1.1", upstream: "http://127.0.0.1:9000/cart", host: "shop.example"', ['host' => 'web-1']),
+    ['ts' => $want, 'level' => 3, 'app' => 'nginx', 'host' => 'web-1', 'message' => 'upstream timed out (110: Connection timed out) while connecting to upstream', 'client_ip' => '203.0.113.9', 'vhost' => 'shop.example', 'method' => 'GET', 'path' => '/cart', 'upstream' => 'http://127.0.0.1:9000/cart', 'http_host' => 'shop.example', 'connection' => 34]);
+$is('nginx error, spoofed path', $line($at('Y/m/d H:i:s') . ' [error] 1#1: *2 open() "/www/a, client: 9.9.9.9, server: x" failed (2: No such file or directory), client: 203.0.113.9, server: _, request: "GET /a HTTP/1.1", host: "h"'), ['client_ip' => '203.0.113.9']);
+$is('nginx notice', $line($at('Y/m/d H:i:s') . ' [notice] 1#1: signal process started'), ['level' => 5, 'message' => 'signal process started', 'pid' => 1]);
+$is('apache error', $line('[' . $at('D M d H:i:s') . '.250000 ' . $at('Y') . '] [authz_core:error] [pid 77:tid 1234] [client 203.0.113.9:51000] AH01630: client denied by server configuration: /srv/x, referer: https://a.example/'),
+    ['ts' => $want + 250, 'level' => 3, 'app' => 'apache', 'module' => 'authz_core', 'pid' => 77, 'client_ip' => '203.0.113.9', 'code' => 'AH01630', 'referer' => 'https://a.example/', 'message' => 'AH01630: client denied by server configuration: /srv/x']);
+$is('apache ipv6 client', $line('[' . $at('D M d H:i:s Y') . '] [php:warn] [pid 7] [client 2001:db8::7:51000] PHP Warning:  x in /a.php on line 3'), ['client_ip' => '2001:db8::7', 'level' => 4, 'module' => 'php']);
+$is('apache os error', $line('[' . $at('D M d H:i:s') . '.250000 ' . $at('Y') . '] [core:error] [pid 7:tid 8] (13)Permission denied: [client 127.0.0.1:48224] AH00035: access to /private/x denied'), ['client_ip' => '127.0.0.1', 'code' => 'AH00035', 'message' => '(13)Permission denied: AH00035: access to /private/x denied']);
+$is('nginx in a syslog file', $line($at('M d H:i:s') . " web1 nginx: 10.0.0.1 - - [$t] \"GET / HTTP/1.1\" 200 5 \"-\" \"-\"", ['file' => '/var/log/messages']), ['host' => 'web1', 'app' => 'nginx', 'client_ip' => '10.0.0.1', 'user' => null]);
+$is('apache trace', $line('[' . $at('D M d H:i:s Y') . '] [core:trace3] [pid 7] hi'), ['level' => 7, 'message' => 'hi']);
+$is('rfc3164', $line('<38>' . $at('M') . ' ' . str_pad($at('j'), 2, ' ', STR_PAD_LEFT) . $at(' H:i:s') . ' vm9 sshd[812]: Failed password for root from 203.0.113.9 port 22 ssh2', ['host' => 'relay']),
+    ['ts' => $want, 'level' => 6, 'host' => 'vm9', 'app' => 'sshd', 'pid' => 812, 'facility' => 'auth', 'message' => 'Failed password for root from 203.0.113.9 port 22 ssh2']);
+$is('syslog file, no pri', $line($at('M d H:i:s') . ' vm9 CRON[5]: (root) CMD (run)', ['file' => '/var/log/syslog']), ['ts' => $want, 'app' => 'CRON', 'level' => 6, 'message' => '(root) CMD (run)']);
+$is('syslog file, iso', $line($at('Y-m-d\TH:i:s') . '.123456+07:00 vm9 kernel: error: disk', []), ['ts' => $want + 123, 'app' => 'kernel', 'level' => 3]);
+$is('router without host', $line('<134>' . $at('M d H:i:s') . ' dhcpd: lease 10.0.0.5'), ['app' => 'dhcpd', 'host' => '', 'facility' => 'local0', 'message' => 'lease 10.0.0.5']);
+$is('rfc5424', $line('<165>1 ' . $at('Y-m-d\TH:i:sP') . ' fw1 app 99 ID47 [ex@32473 user="An\\"i" ip="10.0.0.1"][o x="1"] ' . "\xEF\xBB\xBF" . 'started'),
+    ['ts' => $want, 'level' => 5, 'host' => 'fw1', 'app' => 'app', 'pid' => 99, 'msgid' => 'ID47', 'ex' => ['user' => 'An"i', 'ip' => '10.0.0.1'], 'facility' => 'local4', 'message' => 'started']);
+$is('rfc5424 empty', $line('<14>1 - - - - - -'), ['ts' => $now * 1000, 'message' => '{"format":"syslog","facility":"user"}']);
+$is('nginx over syslog', $line('<190>' . $at('M d H:i:s') . " web1 nginx: 203.0.113.9 - - [$t] \"GET /a HTTP/1.1\" 500 1 \"-\" \"-\""), ['host' => 'web1', 'app' => 'nginx', 'level' => 3, 'status' => 500, 'message' => 'GET /a 500', 'format' => 'access', 'facility' => 'local7']);
+same('?tz=', $want, $line($at('Y/m/d H:i:s', new DateTimeZone('UTC')) . ' [error] 1#1: x', [], 'nginx', ['tz' => 'UTC'])['ts']);
+same('bad ?tz= is ignored', $want, $line($at('Y/m/d H:i:s') . ' [error] 1#1: x', [], 'nginx', ['tz' => '../x'])['ts']);
+$ny = (new Normalizer('syslog', $config, ['host' => '', 'app' => ''], gmmktime(1, 0, 0, 1, 2, 2027) * 1000))->log(['message' => 'Dec 31 23:59:00 vm9 a: b']);
+same('new year', '2026-12-31 16:59', gmdate('Y-m-d H:i', intdiv($ny['ts'], 1000)));
+$fields = ['fluent bit nginx' => ['remote' => '10.0.0.8', 'method' => 'GET', 'path' => '/a', 'code' => '503', 'size' => '9', 'agent' => 'curl', 'referer' => '-'],
+    'apache parser' => ['host' => '10.0.0.8', 'user' => '-', 'method' => 'GET', 'path' => '/a', 'code' => '503', 'size' => '9', 'agent' => 'curl'],
+    'vector parser' => ['client' => '10.0.0.8', 'request' => 'GET /a HTTP/1.1', 'status' => 503, 'size' => 9, 'agent' => 'curl'],
+    'nginx json' => ['remote_addr' => '10.0.0.8', 'request_method' => 'GET', 'request_uri' => '/a', 'status' => '503', 'body_bytes_sent' => '9', 'http_user_agent' => 'curl']];
+foreach ($fields as $k => $f) { $e = $nz($f); $e['attrs'] = json_decode($e['attrs'], true); $is($k, $e, ['message' => 'GET /a 503', 'level' => 3, 'client_ip' => '10.0.0.8', 'status' => 503, 'user_agent' => 'curl', 'host' => '']); }
+foreach (['just text', '2026-12-24 job done: ok', 'GET / 200', '<999>Dec 24 07:00:00 h a: b', '[x] [y] z', 'Dec 24 07:00:00 no tag here', '1.2.3.4 - - [bad] "GET /" 200 1'] as $x) same("left alone: $x", $x, $line($x)['message']);
+$slow = microtime(true); foreach ([str_repeat('"\\', 16000), str_repeat('[a b="c"]', 3600), '<14>1 - - - - - ' . str_repeat('[a b="\\', 4000), '1.1.1.1 - ' . str_repeat('a ', 16000), $at('Y/m/d H:i:s') . ' [error] 1#1: ' . str_repeat(', client: 1.1.1.1, server: a', 1100)] as $x) $line($x);
+ok('hostile lines are fast', microtime(true) - $slow < 0.5, microtime(true) - $slow);
+
+// ---- metrics
+same('metrics', 2, $push($ka, json_encode(['date' => $now - 60, 'host' => 'vm1', 'cpu_p' => 12.5, 'user_p' => 3, 'x' => 'text']), 'metrics')['stored']);
+same('metrics filter', 1, $push($ka, json_encode(['date' => $now - 60, 'host' => 'vm1', 'Mem.used' => 5, 'Mem.free' => 6]), 'metrics', [], ['only' => 'Mem.used'])['stored']);
+same('metrics read', ['Mem.used', 'cpu_p', 'user_p'], array_keys($ra->metrics($from, $to)));
+same('metrics are scoped', [], (new LogReader($db, $b))->metrics($from, $to));
+
+// ---- rotation really removes old data, and survives a stopped cron
+$before = (int) $db->value('SELECT COUNT(*) FROM logs');
+$schema->rotate($now + 10 * 86400);
+same('nothing dropped too early', $before, (int) $db->value('SELECT COUNT(*) FROM logs'));
+$schema->rotate($now + 40 * 86400);
+same('old logs dropped', 0, (int) $db->value('SELECT COUNT(*) FROM logs'));
+ok('partition count is stable', count($schema->partitions()) === 19, count($schema->partitions()));
+same('rollup outlives logs', true, (int) $db->value('SELECT COUNT(*) FROM rollup') > 0);
+// host without partitions
+$db->pdo()->exec('ALTER TABLE logs REMOVE PARTITIONING');
+$push($ka, $ndjson); $schema->rotate($now + 40 * 86400);
+same('fallback delete', 0, (int) $db->value('SELECT COUNT(*) FROM logs'));
+ok('fallback warns', count($schema->warnings()) === 1, $schema->warnings());
+
+echo "$pass passed, $fail failed\n";
+exit($fail ? 1 : 0);

@@ -1,0 +1,4 @@
+{* label, name, type?, value?, attrs? *}
+<label>{$label}
+  <input name="{$name}" type="{$type ?? 'text'}" value="{$value ?? ''}" n:attr="autocomplete: $autocomplete ?? 'off', min: $min ?? null, minlength: $minlength ?? null" required>
+</label>

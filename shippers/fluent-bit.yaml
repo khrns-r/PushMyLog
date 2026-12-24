@@ -1,0 +1,48 @@
+# Not run against a real Fluent Bit yet. The server was tested with the same JSON format.
+service:
+  flush: 10
+  storage.path: /var/lib/fluent-bit/buffer
+
+pipeline:
+  inputs:
+    - name: tail
+      path: /var/log/nginx/*.log
+      tag: logs.nginx
+      db: /var/lib/fluent-bit/tail.db
+      storage.type: filesystem
+      path_key: file        # file and offset make each line unique, so retries are not stored twice
+      offset_key: offset
+    - name: cpu
+      tag: metrics.cpu
+      interval_sec: 60
+
+  filters:
+    - name: record_modifier
+      match: '*'
+      record: host vm-01
+
+  outputs:
+    - name: http
+      match: 'logs.*'
+      host: logs.example.com
+      port: 443
+      tls: on
+      uri: /ingest/fluentbit?tz=Asia/Jakarta
+      format: json
+      json_date_key: ts
+      json_date_format: iso8601
+      compress: gzip
+      header: X-Api-Key ${LOG_KEY}
+      workers: 1
+      retry_limit: 50
+      storage.total_limit_size: 256M
+    - name: http
+      match: 'metrics.*'
+      host: logs.example.com
+      port: 443
+      tls: on
+      uri: /ingest/metrics?only=cpu_p,user_p,system_p
+      format: json
+      json_date_key: ts
+      json_date_format: iso8601
+      header: X-Api-Key ${LOG_KEY}

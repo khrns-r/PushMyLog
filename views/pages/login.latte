@@ -1,0 +1,12 @@
+{layout '../partials/layout.latte'}
+{block title}Log in{/block}
+{block content}
+<form method="post" action="/login" class="panel card">
+  <h1>PushMyLog</h1>
+  <p n:if="$error" class="alert" role="alert">{$error}</p>
+  {include '../partials/csrf.latte'}
+  {include '../partials/field.latte', label: 'User name', name: 'name', autocomplete: 'username'}
+  {include '../partials/field.latte', label: 'Password', name: 'password', type: 'password', autocomplete: 'current-password'}
+  <button>Log in</button>
+</form>
+{/block}

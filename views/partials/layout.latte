@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="htmx-config" content='{"allowEval":false,"includeIndicatorStyles":false,"historyCacheSize":0}'>
+  <title>{block title}Logs{/block} - PushMyLog</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/vendor/open-props-1.7.23.css">
+  <link rel="stylesheet" href="/vendor/uplot-1.6.32.css">
+  <link rel="stylesheet" href="/app.css">
+  <script defer src="/vendor/htmx-2.0.11.min.js"></script>
+  <script defer src="/vendor/uplot-1.6.32.min.js"></script>
+  <script defer src="/app.js"></script>
+  <script defer src="/vendor/alpine-csp-3.17.6.min.js"></script>
+</head>
+<body data-tz="{$tz}">
+  <header n:if="$user">
+    <strong>PushMyLog</strong>
+    <nav>
+      {foreach ['/' => 'Logs', '/metrics' => 'Metrics', '/clients' => 'Clients'] as $href => $label}
+        <a href="{$href}" aria-current="{$path === $href ? 'page' : 'false'}">{$label}</a>
+      {/foreach}
+    </nav>
+    <form method="post" action="/logout">{include csrf.latte}<button class="small">Log out</button></form>
+  </header>
+  <main>{include content}</main>
+</body>
+</html>

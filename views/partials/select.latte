@@ -1,0 +1,6 @@
+{* label, name, options (value => text), selected *}
+<label>{$label}
+  <select name="{$name}"{if isset($onChange)} x-on:change="{$onChange}"{/if}>
+    {foreach $options as $v => $text}<option value="{$v}" selected={(string) $v === (string) $selected}>{$text}</option>{/foreach}
+  </select>
+</label>

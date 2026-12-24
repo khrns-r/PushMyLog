@@ -1,0 +1,34 @@
+{layout '../partials/layout.latte'}
+{block title}Logs{/block}
+{block content}
+{if !$client}
+  {include '../partials/empty.latte', title: 'No clients yet', text: 'Add a client on the Clients page to get an API key, then point a log shipper at it.'}
+{else}
+<div x-data="queryBox" x-on:click="pick" x-on:zoom="zoom">
+  <form class="bar" method="get" action="/" x-ref="form" hx-get="/" hx-target="#results" hx-push-url="true" hx-sync="this:replace">
+    {include '../partials/select.latte', label: 'Client', name: 'client', selected: $client['id'], options: array_column($clients, 'name', 'id'), onChange: 'submit'}
+    <label class="grow">Search
+      <input name="q" type="search" value="{$q}" x-ref="q" maxlength="1000" spellcheck="false" autocapitalize="off" autocomplete="off" placeholder='level:>=warning app:nginx "timeout"'>
+    </label>
+    {include '../partials/select.latte', label: 'Time', name: 'range', selected: $range->preset ?? 'custom',
+      options: array_combine($presets, array_map(fn($p) => "Last $p", $presets)) + ($range->preset ? [] : [custom: 'Custom']), onChange: 'preset'}
+    <input type="hidden" name="from" value="{$range->preset ? '' : $range->from}" disabled={$range->preset !== null}>
+    <input type="hidden" name="to" value="{$range->preset ? '' : $range->to}" disabled={$range->preset !== null}>
+    <button>Search</button>
+    <label class="check"><input type="checkbox" x-model="live"> Live</label>
+  </form>
+  <details class="help">
+    <summary>Search syntax</summary>
+    <dl>
+      <dt><code>level:error host:web*</code></dt><dd>Both must match. <code>*</code> is a wildcard.</dd>
+      <dt><code>level:&gt;=warning</code></dt><dd>Warning or more severe.</dd>
+      <dt><code>"connection reset" -app:cron</code></dt><dd>Text in the message, without logs from cron.</dd>
+      <dt><code>(status:502 OR status:504)</code></dt><dd>Any extra field works, also nested ones such as <code>user.name:Ani</code>.</dd>
+      <dt><code>status:&gt;=500</code></dt><dd>Number comparison.</dd>
+      <dt><code>level:error | count by host</code></dt><dd>Also <code>| top 10 app</code> and <code>| timechart 5m by level</code>.</dd>
+    </dl>
+  </details>
+  <section id="results" aria-live="polite">{include '../partials/results.latte'}</section>
+</div>
+{/if}
+{/block}
