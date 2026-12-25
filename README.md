@@ -185,6 +185,6 @@ views/       Latte pages and partials
 public/      the only web-visible folder: index.php, app.css, app.js, vendor/
 ```
 
-Bundled libraries keep their own licences: Flight, Latte, query-translator, Open Props, Alpine.js (CSP build), htmx, uPlot.
+Bundled libraries keep their own licences: Flight, Latte, query-translator, Open Props, Alpine.js (CSP build), htmx, uPlot, Tabulator.
 
 PushMyLog itself is under the MIT licence, see `LICENSE`.

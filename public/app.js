@@ -1,4 +1,4 @@
-// Four Alpine components. Everything that needs data goes through htmx instead.
+// Alpine components. Everything that needs data goes through htmx instead, except more log rows.
 document.addEventListener('alpine:init', () => {
   Alpine.data('autoForm', () => ({ submit() { this.$root.requestSubmit(); } }));
 
@@ -20,7 +20,7 @@ document.addEventListener('alpine:init', () => {
     // Live view waits while a log is open, the tab is hidden or a fixed time range is shown.
     tick() {
       const fixed = !this.$refs.form.elements.from.disabled;
-      if (this.live && !fixed && !document.hidden && !document.querySelector('.log[open]')) this.submit();
+      if (this.live && !fixed && !document.hidden && !document.querySelector('.tabulator-row.open')) this.submit();
     },
     preset() { this.fix('', ''); this.submit(); },
     zoom(e) {
@@ -93,4 +93,88 @@ document.addEventListener('alpine:init', () => {
     },
     destroy() { this.watch?.disconnect(); this.plot?.destroy(); },
   }));
+
+  // Results of "| count by" and "| top". A value adds itself to the search, like in a log.
+  // Tables live outside Alpine's reactive data: Alpine would wrap every Tabulator object in a proxy.
+  Alpine.data('countTable', () => {
+    let table;
+    return {
+      init() {
+        const { by, rows } = JSON.parse(this.$el.dataset.table);
+        // Fields can hold dots, which Tabulator reads as nesting, so the columns are v0, v1, ...
+        const data = rows.map(([values, count]) => Object.fromEntries([...values.map((v, i) => ['v' + i, v ?? '']), ['count', Number(count)]]));
+        const value = field => cell => {
+          const v = cell.getValue(), el = document.createElement(v === '' ? 'em' : 'button');
+          el.textContent = v === '' ? 'none' : v;
+          if (v !== '') { el.className = 'value'; Object.assign(el.dataset, { field, value: v, drill: '' }); }
+          return el;
+        };
+        table = new Tabulator(this.$el, {
+          data, layout: 'fitDataTable', renderVertical: 'basic',
+          columns: [
+            ...by.map((f, i) => ({ title: f, field: 'v' + i, titleFormatter: 'plaintext', formatter: value(f) })),
+            { title: 'Logs', field: 'count', sorter: 'number', hozAlign: 'right', formatter: c => c.getValue().toLocaleString('en') },
+          ],
+        });
+      },
+      destroy() { table?.destroy(); },
+    };
+  });
+
+  // The log list. A click on a row opens the whole log below it; its values add filters through queryBox.
+  Alpine.data('logTable', () => {
+    let table, next, source;
+    const open = new Map(); // key -> detail element, put back whenever Tabulator redraws its row
+    return {
+      init() {
+        const page = JSON.parse(this.$el.dataset.table);
+        ({ more: next, source } = page);
+        table = new Tabulator(this.$refs.table, {
+          data: page.rows, index: 'key',
+          layout: 'fitColumns', renderVertical: 'basic', responsiveLayout: 'hide',
+          columnDefaults: { headerSort: false }, // newest first, one page at a time
+          columns: [
+            { title: 'Time', field: 'time', width: 130, responsive: 0 }, // 0: never hidden on small screens
+            { title: 'Level', field: 'level', width: 80, responsive: 0 },
+            { title: 'Host', field: 'host', width: 130, responsive: 2, tooltip: true },
+            { title: 'App', field: 'app', width: 130, responsive: 1, tooltip: true },
+            { title: 'Message', field: 'message', minWidth: 110, responsive: 0 },
+          ],
+          rowFormatter: row => {
+            const el = row.getElement(), detail = open.get(row.getIndex());
+            el.classList.add('level-' + row.getData().group);
+            el.classList.toggle('open', !!detail);
+            if (detail) el.append(detail);
+          },
+        });
+        table.on('rowClick', (e, row) => {
+          if (e.target.closest('.detail')) return; // a value in an open log: queryBox handles it
+          const key = row.getIndex(), el = row.getElement();
+          let detail = open.get(key);
+          if (detail) {
+            detail.remove(); open.delete(key); el.classList.remove('open');
+            table.redraw(); // Tabulator fixes the height of its row area, so it measures again
+            return;
+          }
+          detail = document.createElement('div');
+          detail.className = 'detail'; detail.textContent = 'Loading…';
+          open.set(key, detail); el.append(detail); el.classList.add('open');
+          table.redraw();
+          htmx.ajax('GET', `/logs/${key}?source=${source}`, { target: detail, swap: 'innerHTML' }).then(() => table.redraw());
+        });
+      },
+      async loadMore() {
+        const button = this.$refs.more;
+        button.disabled = true;
+        const res = await fetch(next, { headers: { Accept: 'application/json' } }).catch(() => null);
+        const page = res?.headers.get('Content-Type')?.startsWith('application/json') ? await res.json() : null;
+        if (!page) return location.reload(); // logged out, or the server is gone
+        if (page.error) { button.textContent = page.error; return; }
+        await table.addData(page.rows);
+        next = page.more;
+        if (next) button.disabled = false; else button.remove();
+      },
+      destroy() { table?.destroy(); },
+    };
+  });
 });

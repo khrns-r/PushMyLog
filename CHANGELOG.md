@@ -7,6 +7,14 @@ PushMyLog uses [ZeroVer](https://0ver.org): `0.MINOR.PATCH`, and the major versi
 
 The number lives in `app/Version.php`.
 
+## 0.7.0 - 2026-12-25
+
+### Changed
+- Tables use Tabulator 6.7.1, bundled in `public/vendor`: the log list and the results of `| count by` and `| top`. Count tables sort by any column. The hand-made layout for the log list is gone.
+- A click on a log opens it below its row, as before. "Load older logs" adds the next page to the same table.
+- On narrow screens the log list hides Host and App first and keeps Time, Level and Message.
+- **Upgrade:** replace the whole `public` folder, or at least add `public/vendor/tabulator-6.7.1.min.js` and `.min.css`. A page left open from before the upgrade needs a reload.
+
 ## 0.6.0 - 2026-12-24
 
 ### Added

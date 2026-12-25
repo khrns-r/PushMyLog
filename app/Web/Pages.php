@@ -4,6 +4,7 @@ namespace PushMyLog\Web;
 use flight\Engine;
 use PushMyLog\Guard;
 use PushMyLog\HttpError;
+use PushMyLog\Level;
 use PushMyLog\Query\Query;
 use PushMyLog\Query\QueryError;
 use PushMyLog\Store\Sources;
@@ -25,7 +26,7 @@ final class Pages
     ) {
     }
 
-    /** Full page, or only the results when htmx asks. ?before= returns only more rows. */
+    /** Full page, or only the results when htmx asks. ?before= returns only more rows, as JSON. */
     public function logs(): void
     {
         $get = $this->app->request()->query;
@@ -67,8 +68,34 @@ final class Pages
             }
         }
         $req = $this->app->request();
+        $wantsMore = is_string($get['before']) && $get['before'] !== '';
+        if ($data['more'] || ($wantsMore && $data['error'] !== null)) {
+            $this->app->json($data['error'] === null ? $this->logRows($data['page'], $source, $text, $range) : ['error' => $data['error']],
+                $data['error'] === null ? 200 : 422, true, 'utf-8', JSON_INVALID_UTF8_SUBSTITUTE);
+            return;
+        }
+        if ($data['page']) {
+            $data['logRows'] = $this->logRows($data['page'], $source, $text, $range);
+        }
         $partial = $req->getHeader('HX-Request') !== '' && $req->getHeader('HX-History-Restore-Request') === '';
-        $this->show($data['more'] ? 'partials/rows' : ($partial ? 'partials/results' : 'pages/logs'), $data);
+        $this->show($partial ? 'partials/results' : 'pages/logs', $data);
+    }
+
+    /** One page of the log list for the table in the browser, and the address of the next one. */
+    private function logRows(array $page, array $source, string $text, TimeRange $range): array
+    {
+        $last = end($page['rows']);
+        return [
+            'source' => (int) $source['id'],
+            'rows' => array_map(fn(array $r) => [
+                'key' => "$r[ts]/$r[id]", 'time' => $this->view->when($r['ts']),
+                'level' => Level::name((int) $r['level']), 'group' => Level::group((int) $r['level']),
+                'host' => $r['host'], 'app' => $r['app'], 'message' => $r['message'],
+            ], $page['rows']),
+            'more' => $page['more'] && $last ? '/?' . http_build_query([
+                'source' => $source['id'], 'q' => $text, 'from' => $range->from, 'to' => $range->to, 'before' => "$last[ts]-$last[id]",
+            ]) : null,
+        ];
     }
 
     public function log(string $ts, string $id): void

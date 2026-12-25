@@ -10,15 +10,7 @@
   {include chart.latte, chart: $chart, mode: $query->kind === 'series' ? 'lines' : 'stack'}
   {if $query->kind === 'table'}
     {if $table}
-    <div class="scroll"><table>
-      <thead><tr><th n:foreach="$query->by as $f">{$f}</th><th class="n">Logs</th></tr></thead>
-      <tbody>
-        <tr n:foreach="$table as [$values, $count]">
-          <td n:foreach="$values as $i => $v">{if $v === ''}<em>none</em>{else}<button class="value" data-field="{$query->by[$i]}" data-value="{$v}" data-drill>{$v}</button>{/if}</td>
-          <td class="n">{$count|num}</td>
-        </tr>
-      </tbody>
-    </table></div>
+    <div x-data="countTable" data-table="{json_encode([by: $query->by, rows: $table], \JSON_INVALID_UTF8_SUBSTITUTE)}"></div>
     {else}{include empty.latte, title: 'Nothing to count', text: 'No logs match in this time range.'}{/if}
   {elseif $query->kind === 'rows'}
     {if $page['rows']}{include rows.latte}

@@ -1,14 +1,5 @@
-{var $c = $source['id']}
-<details n:foreach="$page['rows'] as $r" class="log {$r['level']|group}" hx-get="/logs/{$r['ts']}/{$r['id']}?source={$c}" hx-trigger="toggle once" hx-target="find .detail">
-  <summary>
-    <time>{$r['ts']|when}</time>
-    <span class="lvl">{$r['level']|level}</span>
-    <span class="src" title="{$r['host']} {$r['app']}">{$r['host']} <b>{$r['app']}</b></span>
-    <span class="msg">{$r['message']}</span>
-  </summary>
-  <div class="detail">Loading…</div>
-</details>
-{if $page['more']}
-  {var $last = end($page['rows'])}
-  <button class="more" hx-get="/?{http_build_query([source: $c, q: $q, from: $range->from, to: $range->to, before: "$last[ts]-$last[id]"])}" hx-swap="outerHTML">Load older logs</button>
-{/if}
+{* Tabulator draws the list. A click on a row loads the whole log below it: logTable in app.js. *}
+<div x-data="logTable" data-table="{json_encode($logRows, \JSON_INVALID_UTF8_SUBSTITUTE)}">
+  <div x-ref="table"></div>
+  <button n:if="$logRows['more']" class="more" x-ref="more" x-on:click="loadMore">Load older logs</button>
+</div>

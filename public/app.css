@@ -22,16 +22,14 @@ nav a { color: var(--text-2); padding-block: var(--size-2); text-decoration: non
 nav a:visited { color: var(--text-2); }
 nav a[aria-current=page] { color: var(--text-1); box-shadow: 0 2px 0 var(--link); }
 main { padding: var(--gap); display: grid; gap: var(--gap); }
-main > *, .panel > * { min-inline-size: 0; }
+main > *, .panel > *, #results > * { min-inline-size: 0; }
 h1 { font-size: var(--font-size-4); }
 h2 { font-size: var(--font-size-2); }
 p { max-inline-size: 75ch; }
 label { display: grid; gap: var(--size-1); color: var(--text-2); font-size: var(--font-size-0); }
 input, select { color: var(--text-1); font-size: var(--font-size-1); padding: var(--size-2); border: 1px solid var(--line); border-radius: var(--radius-2); min-inline-size: 0; }
-pre, code, .log summary, dd { font-family: var(--font-mono); font-size: var(--font-size-0); }
+pre, code, dd { font-family: var(--font-mono); font-size: var(--font-size-0); }
 pre { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--surface-2); padding: var(--size-3); border-radius: var(--radius-2); max-inline-size: none; }
-table { border-collapse: collapse; inline-size: auto; }
-th, td { text-align: start; padding: var(--size-1) var(--size-3); border-bottom: 1px solid var(--line); max-inline-size: 60ch; overflow-wrap: anywhere; }
 dl { padding: 0; margin: 0; align-items: baseline; display: grid; grid-template-columns: max-content 1fr; gap: var(--size-1) var(--size-4); }
 dt { margin: 0; font: inherit; font-size: var(--font-size-0); color: var(--text-2); max-inline-size: 30ch; overflow-wrap: anywhere; }
 dd { margin: 0; padding: 0; max-inline-size: none; overflow-wrap: anywhere; }
@@ -59,10 +57,8 @@ dd { margin: 0; padding: 0; max-inline-size: none; overflow-wrap: anywhere; }
 .empty { padding-block: var(--size-8); display: grid; justify-items: center; gap: var(--size-2); text-align: center; }
 .qr { inline-size: 14rem; aspect-ratio: 1; justify-self: center; image-rendering: pixelated; background: #fff; padding: var(--size-3); border-radius: var(--radius-2); }
 .codes { list-style: none; padding: 0; display: grid; grid-template-columns: 1fr 1fr; gap: var(--size-2); }
-.scroll { overflow-x: auto; }
 .keys { list-style: none; padding: 0; }
 .keys .bar { align-items: center; }
-.n { text-align: end; font-variant-numeric: tabular-nums; }
 .value { all: unset; cursor: pointer; font: inherit; overflow-wrap: anywhere; border-radius: var(--radius-1); }
 .value:hover { text-decoration: underline; }
 .value:focus-visible { outline: 2px solid var(--link); }
@@ -71,17 +67,21 @@ dd { margin: 0; padding: 0; max-inline-size: none; overflow-wrap: anywhere; }
 #results { display: grid; gap: var(--size-2); }
 #results.htmx-request, .bar.htmx-request + .help + #results { opacity: .6; }
 
+/* Tabulator: its default theme in the Open Props colours, so it follows light and dark */
+.tabulator { font-size: var(--font-size-0); background-color: var(--surface-1); border-color: var(--line); }
+.tabulator .tabulator-header, .tabulator .tabulator-header .tabulator-col { background: var(--surface-2); color: var(--text-1); border-color: var(--line); }
+.tabulator .tabulator-tableholder .tabulator-table { background-color: var(--surface-1); color: var(--text-1); }
+.tabulator-row { background-color: var(--surface-1); }
+.tabulator-row.tabulator-row-even { background-color: var(--surface-2); }
+.tabulator-row .tabulator-cell { border-color: var(--line); }
+.tabulator-row.tabulator-selectable:hover { background-color: var(--surface-3); }
+
 /* log rows: colour plus the level name, never colour alone */
-.log { background: none; padding: 0; border-radius: 0; border-inline-start: 4px solid var(--rail); --rail: var(--debug); margin-block-start: calc(-1 * var(--size-2)); border-bottom: 1px solid var(--line); }
-.log.error { --rail: var(--error); }
-.log.warning { --rail: var(--warning); }
-.log.info { --rail: var(--info); }
-.log summary { display: grid; grid-template-columns: 16ch 10ch minmax(8ch, 22ch) 1fr; gap: var(--size-3); padding: var(--size-1) var(--size-2); margin: 0; border-radius: 0; background: none; font-weight: inherit; cursor: pointer; }
-.log summary:hover, .log[open] summary { background: var(--surface-2); }
-.log summary > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.log time, .src { color: var(--text-2); }
-.log b { color: var(--text-1); font-weight: inherit; }
-.detail { padding: var(--size-3); display: grid; gap: var(--gap); }
+.tabulator-row[class*=level-] { box-shadow: inset 3px 0 var(--rail); --rail: var(--debug); cursor: pointer; }
+.tabulator-row.level-error { --rail: var(--error); }
+.tabulator-row.level-warning { --rail: var(--warning); }
+.tabulator-row.level-info { --rail: var(--info); }
+.detail { padding: var(--size-3); display: grid; gap: var(--gap); cursor: auto; }
 
 /* chart */
 .chart { min-block-size: 200px; inline-size: 100%; }
@@ -91,8 +91,6 @@ dd { margin: 0; padding: 0; max-inline-size: none; overflow-wrap: anywhere; }
 .u-select { background: var(--link); opacity: .15; }
 
 @media (max-width: 700px) {
-  .log summary { grid-template-columns: auto auto 1fr; gap: 0 var(--size-2); }
-  .msg { grid-column: 1 / -1; }
   dl { grid-template-columns: 1fr; }
   body > header { flex-wrap: wrap; gap: var(--size-1) var(--size-4); }
 }
